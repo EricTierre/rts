@@ -19,18 +19,26 @@ Alinhado com a direção do Marcos + Drysius:
 **Estou compilando TypeScript pra binário nativo. Sem V8. Sem Node. Sem
 runtime.**
 
-Você escreve isto:
+Você escreve isto em TS:
 
 ```ts
-const arr = [1, 2, 3, 4, 5, 6, 7, 8];
-let sum = 0;
-for (const x of arr) sum = sum + x;
+class Vec2 {
+  x: i32; y: i32;
+  constructor(x: i32, y: i32) { this.x = x; this.y = y; }
+  add(o: Vec2): Vec2 { return new Vec2(this.x + o.x, this.y + o.y); }
+  mul(k: i32): Vec2 { return new Vec2(this.x * k, this.y * k); }
+}
+
+const a = new Vec2(1, 2);
+const b = new Vec2(3, 4);
+const c = a + b;    // Vec2(4, 6)
+const d = a * 5;    // Vec2(5, 10)
 ```
 
-E antes de gerar código, o compilador olha o seu loop, percebe que o
-padrão é um acumulador associativo puro, e silenciosamente reescreve
-pra rodar em paralelo em todos os núcleos da sua máquina. Você não
-mencionou thread. Ele achou sozinho.
+Isso compila. O `+` e o `*` em classe são sobrecarregados em compile
+time, estilo Rust — quando a classe define `add`/`sub`/`mul`/`eq`, o
+compilador reescreve `a + b` pra `a.add(b)` direto no codegen. Sem
+reflection, sem dispatch dinâmico. Vira assembly nativo.
 
 Esse é só um dos truques de um projeto que estou começando, o **RTS** —
 um compilador que pega seu .ts e cospe um binário nativo direto, com
