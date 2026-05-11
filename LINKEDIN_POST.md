@@ -130,8 +130,8 @@ handles `u64`).
 Pipeline atual:
 
 ```
-TS → SWC → AST → HIR → MIR → Cranelift → JIT (rts run)
-                                       → AOT (rts compile)
+TS/JS → SWC → AST → HIR → MIR → Cranelift → JIT (rts run)
+                                          → AOT (rts compile)
 
 passes do MIR: fold · CSE · FMA fusion · DCE · inline em fixed-point
 ```
