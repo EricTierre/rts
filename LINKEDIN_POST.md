@@ -22,17 +22,18 @@ Sem runtime.**
 Você escreve isto em TS:
 
 ```ts
-class Vec2 {
-  x: i32; y: i32;
-  constructor(x: i32, y: i32) { this.x = x; this.y = y; }
-  add(o: Vec2): Vec2 { return new Vec2(this.x + o.x, this.y + o.y); }
-  mul(k: i32): Vec2 { return new Vec2(this.x * k, this.y * k); }
+class Money {
+  cents: number;
+  constructor(cents: number) { this.cents = cents; }
+  add(o: Money): Money { return new Money(this.cents + o.cents); }
+  sub(o: Money): Money { return new Money(this.cents - o.cents); }
+  mul(k: number): Money { return new Money(this.cents * k); }
 }
 
-const a = new Vec2(1, 2);
-const b = new Vec2(3, 4);
-const c = a + b;    // Vec2(4, 6)
-const d = a * 5;    // Vec2(5, 10)
+const preco = new Money(1990);   // R$ 19,90
+const frete = new Money(550);    // R$  5,50
+const total = preco + frete;     // R$ 25,40
+const triplo = preco * 3;        // R$ 59,70
 ```
 
 Isso compila. (E sim @Vinicius Nunes Martins, depois de anos te
