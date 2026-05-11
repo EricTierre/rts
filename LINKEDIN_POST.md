@@ -35,10 +35,12 @@ const c = a + b;    // Vec2(4, 6)
 const d = a * 5;    // Vec2(5, 10)
 ```
 
-Isso compila. O `+` e o `*` em classe são sobrecarregados em compile
-time, estilo Rust — quando a classe define `add`/`sub`/`mul`/`eq`, o
-compilador reescreve `a + b` pra `a.add(b)` direto no codegen. Sem
-reflection, sem dispatch dinâmico. Vira assembly nativo.
+Isso compila. (E sim @Vinicius Nunes Martins — TS no RTS faz
+sobrecarga de operador 😉.) O `+` e o `*` em classe são resolvidos em
+compile time, estilo Rust: quando a classe define
+`add`/`sub`/`mul`/`eq`, o compilador reescreve `a + b` pra `a.add(b)`
+direto no codegen. Sem reflection, sem dispatch dinâmico. Vira
+assembly nativo.
 
 Esse é só um dos truques do **RTS** — um projeto que estamos começando
 eu e o @Daniel Oliveira de Carvalho: um compilador que pega seu .ts e
