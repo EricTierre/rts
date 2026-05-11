@@ -151,6 +151,9 @@ cargo build --release
 ./target/release/rts ir examples/console.ts   # vê o IR Cranelift gerado
 ```
 
+Esse aqui é o primeiro passo público do RTS, e a gente agradece muito
+quem ajudar a compartilhar — todo eco conta nessa fase inicial. 🙏
+
 PS: @Vinicius Nunes Martins, depois de anos te ouvindo reclamar que
 TS/JS não tem sobrecarga de operador — agora tem. Define `add`/`sub`/
 `mul`/`eq` na sua classe e o `+` no call site vira chamada estática
