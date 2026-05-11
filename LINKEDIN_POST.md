@@ -127,9 +127,14 @@ sobre `std::thread`, atomics, mutex, ponteiros, buffers raw, ABI
 tipado sem boxing (i64/f64 em bits nativos, strings como `(ptr, len)`,
 handles `u64`).
 
-Pipeline atual: TS → SWC → AST → HIR → MIR → Cranelift, com passes
-de fold, CSE, FMA fusion, DCE e inline em fixed-point. Roda como JIT
-(`rts run`) ou AOT (`rts compile`).
+Pipeline atual:
+
+```
+TS → SWC → AST → HIR → MIR → Cranelift → JIT (rts run)
+                                       → AOT (rts compile)
+
+passes do MIR: fold · CSE · FMA fusion · DCE · inline em fixed-point
+```
 
 Tá no início. Tem feature do JS faltando, decisão de arquitetura em
 aberto, bug pra caçar. A gente valida paridade rodando cada fixture
