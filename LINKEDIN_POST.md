@@ -74,7 +74,7 @@ agora pega o projeto ainda quente.
 ```bash
 git clone https://github.com/UrubuCode/rts
 cargo build --release
-./target/release/rts run examples/console.ts
+./target/release/rts run examples/console.{ts,js}
 ```
 
 👉 github.com/UrubuCode/rts
@@ -93,7 +93,7 @@ e queríamos mostrar pra vocês.
 Chama **RTS** — é um compilador que pega seu TypeScript e cospe um
 binário nativo direto. Sem V8, sem JIT, sem máquina virtual.
 
-Cranelift gerando assembly direto a partir do AST do seu .ts. Runtime
+Cranelift gerando assembly direto a partir do AST do seu .{ts,js}. Runtime
 escrito em Rust puro — sem libuv, sem OpenSSL. HTTPS embarca rustls
 direto no binário.
 
@@ -148,7 +148,7 @@ onde dá pra ir sem trocar de linguagem.
 ```bash
 git clone https://github.com/UrubuCode/rts && cd rts
 cargo build --release
-./target/release/rts ir examples/console.ts   # vê o IR Cranelift gerado
+./target/release/rts ir examples/console.{ts,js}   # vê o IR Cranelift gerado
 ```
 
 Esse aqui é o primeiro passo público do RTS, e a gente agradece muito
@@ -191,7 +191,7 @@ No começo. Tem buraco. Mas dá pra clonar, rodar e mexer hoje.
 
 ```bash
 git clone https://github.com/UrubuCode/rts
-cargo build --release && ./target/release/rts run examples/console.ts
+cargo build --release && ./target/release/rts run examples/console.{ts,js}
 ```
 
 Open source, MIT.
@@ -241,7 +241,7 @@ sobre sobrecarga de operador (gancho final que provoca comentário).
 - **Link no primeiro comentário** — não no corpo. LinkedIn penaliza
   link externo no body.
 - **Comentário-âncora:** o autor responde o próprio post com algo
-  tipo: "Pra quem clonar, o `rts ir file.ts` mostra o IR Cranelift
+  tipo: "Pra quem clonar, o `rts ir file.{ts,js}` mostra o IR Cranelift
   gerado — bom pra ver o que o compilador está fazendo embaixo."
   Isso reforça que dá pra mexer.
 - **Não usar "vagas", "procuramos", "contribuidores"** no corpo.
