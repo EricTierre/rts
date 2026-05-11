@@ -16,8 +16,8 @@ Alinhado com a direção do Marcos + Drysius:
 
 ## Versão A — Curiosidade + chamada pra testar (recomendada)
 
-**Estou compilando TypeScript pra binário nativo. Sem V8. Sem Node. Sem
-runtime.**
+**Estamos compilando TypeScript pra binário nativo. Sem V8. Sem Node.
+Sem runtime.**
 
 Você escreve isto em TS:
 
@@ -40,9 +40,9 @@ time, estilo Rust — quando a classe define `add`/`sub`/`mul`/`eq`, o
 compilador reescreve `a + b` pra `a.add(b)` direto no codegen. Sem
 reflection, sem dispatch dinâmico. Vira assembly nativo.
 
-Esse é só um dos truques de um projeto que estou começando, o **RTS** —
-um compilador que pega seu .ts e cospe um binário nativo direto, com
-runtime escrito em Rust puro.
+Esse é só um dos truques do **RTS** — um projeto que estamos começando
+eu e o @Daniel Oliveira de Carvalho: um compilador que pega seu .ts e
+cospe um binário nativo direto, com runtime escrito em Rust puro.
 
 A ideia maior é simples: e se TypeScript fosse uma linguagem de
 sistema?
@@ -82,7 +82,7 @@ Cranelift gerando assembly direto a partir do AST do seu .ts. Runtime
 escrito em Rust puro — sem libuv, sem OpenSSL. HTTPS embarca rustls
 direto no binário.
 
-E o detalhe que mais me animou implementando isso:
+E o detalhe que mais animou a gente implementando isso:
 
 ```ts
 const arr = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -100,9 +100,10 @@ sum = parallel.reduce(arr, 0, __par_reduce_0);
 `parallel.*` é rayon por baixo. Você escreveu TS sequencial. Recebeu
 todos os núcleos da máquina. Sem mencionar thread em lugar nenhum.
 
-Esse é um dos passes do **RTS** — um projeto que estou começando pra
-testar uma hipótese: **TypeScript pode ser linguagem de sistema, no
-nível do C ou do Rust, mantendo a sintaxe que todo mundo já conhece.**
+Esse é um dos passes do **RTS** — um projeto que eu e o
+@Daniel Oliveira de Carvalho estamos começando pra testar uma hipótese:
+**TypeScript pode ser linguagem de sistema, no nível do C ou do Rust,
+mantendo a sintaxe que todo mundo já conhece.**
 
 O runtime expõe primitivos que nenhum runtime JS expõe: threads reais
 sobre `std::thread`, atomics, mutex, ponteiros, buffers raw, ABI
@@ -150,9 +151,9 @@ E o compilador detecta o padrão, e silenciosamente reescreve pra
 rodar em todos os núcleos da sua máquina. Você não escreveu thread.
 Ele achou.
 
-Isso é **RTS** — um projeto que estou começando: TS virando linguagem
-de sistema, com runtime em Rust puro e acesso a threads, atomics e
-buffers reais.
+Isso é **RTS** — um projeto que estamos começando eu e o
+@Daniel Oliveira de Carvalho: TS virando linguagem de sistema, com
+runtime em Rust puro e acesso a threads, atomics e buffers reais.
 
 No começo. Tem buraco. Mas dá pra clonar, rodar e mexer hoje.
 
