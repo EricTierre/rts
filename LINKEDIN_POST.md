@@ -57,6 +57,11 @@ porque não tem nada entre o seu código e o processador.
 Está no começo. Tem buraco. Tem decisão pra tomar. Mas a direção é
 clara, e tem coisa nova surgindo toda semana.
 
+Pra dar uma ideia honesta do estado: a gente roda cada feature contra
+Bun e Node lado a lado, em fixtures TS reais. Hoje **28% dos fixtures
+de paridade JS passam** (87 de 309). Os outros 222 são exatamente o
+tipo de issue concreta que tem pra fechar.
+
 Se você gosta de mexer em compilador, escrever Rust de sistema, ou
 só ficou curioso pra ver TS gerando assembly direto — clona, roda um
 exemplo, abre uma issue, manda um PR. Open source, MIT, e quem chegar
@@ -115,8 +120,9 @@ de fold, CSE, FMA fusion, DCE e inline em fixed-point. Roda como JIT
 (`rts run`) ou AOT (`rts compile`).
 
 Está no início. Tem feature do JS faltando, tem decisão de arquitetura
-em aberto, tem bug pra caçar. Mas tem direção clara e dá pra brincar
-hoje.
+em aberto, tem bug pra caçar. A gente valida paridade rodando cada
+fixture contra Bun e Node lado a lado — hoje **87 de 309 fixtures
+passam (28%)**. Os outros 222 são o backlog público.
 
 Quem curte compilers, vai gostar de ler o IR. Quem curte Rust de
 sistema, vai gostar do runtime. Quem curte TS, vai gostar de ver até
