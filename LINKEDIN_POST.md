@@ -16,7 +16,7 @@ Alinhado com a direção do Marcos + Drysius:
 
 ## Versão A — Curiosidade + chamada pra testar (alternativa, hook no Money)
 
-Eai galera 👋
+Eai galera.
 
 Eu e o @Daniel Oliveira de Carvalho estamos começando um projeto novo
 e queríamos mostrar pra vocês.
@@ -42,7 +42,7 @@ const triplo = preco * 3;        // R$ 59,70
 ```
 
 Isso compila. (E sim @Vinicius Nunes Martins, depois de anos te
-ouvindo reclamar — TS finalmente tem sobrecarga de operador 😉.) O `+`
+ouvindo reclamar — TS finalmente tem sobrecarga de operador.) O `+`
 e o `*` em classe são resolvidos em compile time, estilo Rust: quando
 a classe define `add`/`sub`/`mul`/`eq`, o compilador reescreve `a + b`
 pra `a.add(b)` direto no codegen. Sem reflection, sem dispatch
@@ -77,7 +77,7 @@ cargo build --release
 ./target/release/rts run examples/console.{ts,js}
 ```
 
-👉 github.com/UrubuCode/rts
+https://rts.urubucode.top/
 
 #TypeScript #Rust #OpenSource #Compilers
 
@@ -85,7 +85,7 @@ cargo build --release
 
 ## Versão B — Tom técnico (recomendada)
 
-Eai galera 👋
+Eai galera.
 
 Eu e o @Daniel Oliveira de Carvalho estamos começando um projeto novo
 e queríamos mostrar pra vocês.
@@ -151,18 +151,18 @@ cargo build --release
 ./target/release/rts ir examples/console.{ts,js}   # vê o IR Cranelift gerado
 ```
 
-Esse aqui é o primeiro passo público do RTS, e a gente agradece muito
-quem ajudar a compartilhar — todo eco conta nessa fase inicial. 🙏
+Esse aqui é o primeiro passo público do RTS, e a gente agradece quem
+ajudar a compartilhar — todo eco conta nessa fase inicial.
 
 PS: @Vinicius Nunes Martins, depois de anos te ouvindo reclamar que
 TS/JS não tem sobrecarga de operador — agora tem. Define `add`/`sub`/
 `mul`/`eq` na sua classe e o `+` no call site vira chamada estática
 no codegen. Sem reflection, sem dispatch dinâmico. Vira assembly
-nativo 😉
+nativo.
 
 Open source, MIT.
 
-👉 github.com/UrubuCode/rts
+https://rts.urubucode.top/
 
 #TypeScript #Rust #Cranelift #Compilers #SystemsProgramming
 
@@ -196,7 +196,7 @@ cargo build --release && ./target/release/rts run examples/console.{ts,js}
 
 Open source, MIT.
 
-👉 github.com/UrubuCode/rts
+https://rts.urubucode.top/
 
 #TypeScript #Rust #OpenSource
 
