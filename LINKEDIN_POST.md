@@ -14,12 +14,17 @@ Alinhado com a direção do Marcos + Drysius:
 
 ---
 
-## Versão A — Curiosidade + chamada pra testar (recomendada)
+## Versão A — Curiosidade + chamada pra testar (alternativa, hook no Money)
 
-**Estamos compilando TypeScript pra binário nativo. Sem V8. Sem Node.
-Sem runtime.**
+Eai galera 👋
 
-Você escreve isto em TS:
+Eu e o @Daniel Oliveira de Carvalho estamos começando um projeto novo
+e queríamos mostrar pra vocês.
+
+Chama **RTS** — é um compilador que pega seu TypeScript e cospe um
+binário nativo direto. Sem V8, sem Node, sem runtime.
+
+Pra dar uma ideia do que ele já faz, olha esse trecho:
 
 ```ts
 class Money {
@@ -43,21 +48,17 @@ a classe define `add`/`sub`/`mul`/`eq`, o compilador reescreve `a + b`
 pra `a.add(b)` direto no codegen. Sem reflection, sem dispatch
 dinâmico. Vira assembly nativo.
 
-Esse é só um dos truques do **RTS** — um projeto que estamos começando
-eu e o @Daniel Oliveira de Carvalho: um compilador que pega seu .ts e
-cospe um binário nativo direto, com runtime escrito em Rust puro.
-
-A ideia maior é simples: e se TypeScript fosse uma linguagem de
-sistema?
+A ideia maior do projeto é simples: e se TypeScript fosse uma
+linguagem de sistema?
 
 Não JS dentro de uma máquina virtual. JS _virando_ a máquina.
 
 Você ganha acesso a threads de verdade, atomics, buffers, ponteiros —
 o tipo de primitivo que sempre foi exclusivo de C ou Rust. E nos
-primeiros testes ele já é bem mais rápido que rodar em Node ou Bun,
+primeiros testes já está bem mais rápido que rodar em Node ou Bun,
 porque não tem nada entre o seu código e o processador.
 
-Está no começo. Tem buraco. Tem decisão pra tomar. Mas a direção é
+Tá no começo. Tem buraco. Tem decisão pra tomar. Mas a direção é
 clara, e tem coisa nova surgindo toda semana.
 
 Pra dar uma ideia honesta do estado: a gente roda cada feature contra
@@ -65,8 +66,8 @@ Bun e Node lado a lado, em fixtures TS reais. Hoje **28% dos fixtures
 de paridade JS passam** (87 de 309). Os outros 222 são exatamente o
 tipo de issue concreta que tem pra fechar.
 
-Se você gosta de mexer em compilador, escrever Rust de sistema, ou
-só ficou curioso pra ver TS gerando assembly direto — clona, roda um
+Se você curte mexer em compilador, escrever Rust de sistema, ou só
+ficou curioso pra ver TS gerando assembly direto — clona, roda um
 exemplo, abre uma issue, manda um PR. Open source, MIT, e quem chegar
 agora pega o projeto ainda quente.
 
@@ -82,15 +83,22 @@ cargo build --release
 
 ---
 
-## Versão B — Tom técnico, mesma pegada de "olha que doido"
+## Versão B — Tom técnico (recomendada)
 
-🦅 **TypeScript sem máquina virtual. Sem V8, sem JIT, sem GC global.**
+Eai galera 👋
+
+Eu e o @Daniel Oliveira de Carvalho estamos começando um projeto novo
+e queríamos mostrar pra vocês.
+
+Chama **RTS** — é um compilador que pega seu TypeScript e cospe um
+binário nativo direto. Sem V8, sem JIT, sem máquina virtual.
 
 Cranelift gerando assembly direto a partir do AST do seu .ts. Runtime
 escrito em Rust puro — sem libuv, sem OpenSSL. HTTPS embarca rustls
 direto no binário.
 
-E o detalhe que mais animou a gente implementando isso:
+Pra dar uma ideia do que ele já faz hoje, esse é um dos passes que
+mais animou a gente. Você escreve TS sequencial assim:
 
 ```ts
 const arr = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -108,10 +116,11 @@ sum = parallel.reduce(arr, 0, __par_reduce_0);
 `parallel.*` é rayon por baixo. Você escreveu TS sequencial. Recebeu
 todos os núcleos da máquina. Sem mencionar thread em lugar nenhum.
 
-Esse é um dos passes do **RTS** — um projeto que eu e o
-@Daniel Oliveira de Carvalho estamos começando pra testar uma hipótese:
-**TypeScript pode ser linguagem de sistema, no nível do C ou do Rust,
-mantendo a sintaxe que todo mundo já conhece.**
+A hipótese maior do projeto é simples: **TypeScript pode ser
+linguagem de sistema, no nível do C ou do Rust, mantendo a sintaxe
+que todo mundo já conhece.**
+
+Não JS dentro de uma máquina virtual. JS virando a máquina.
 
 O runtime expõe primitivos que nenhum runtime JS expõe: threads reais
 sobre `std::thread`, atomics, mutex, ponteiros, buffers raw, ABI
@@ -122,10 +131,10 @@ Pipeline atual: TS → SWC → AST → HIR → MIR → Cranelift, com passes
 de fold, CSE, FMA fusion, DCE e inline em fixed-point. Roda como JIT
 (`rts run`) ou AOT (`rts compile`).
 
-Está no início. Tem feature do JS faltando, tem decisão de arquitetura
-em aberto, tem bug pra caçar. A gente valida paridade rodando cada
-fixture contra Bun e Node lado a lado — hoje **87 de 309 fixtures
-passam (28%)**. Os outros 222 são o backlog público.
+Tá no início. Tem feature do JS faltando, decisão de arquitetura em
+aberto, bug pra caçar. A gente valida paridade rodando cada fixture
+contra Bun e Node lado a lado — hoje **87 de 309 fixtures passam
+(28%)**. Os outros 222 são o backlog público.
 
 Quem curte compilers, vai gostar de ler o IR. Quem curte Rust de
 sistema, vai gostar do runtime. Quem curte TS, vai gostar de ver até
@@ -136,6 +145,12 @@ git clone https://github.com/UrubuCode/rts && cd rts
 cargo build --release
 ./target/release/rts ir examples/console.ts   # vê o IR Cranelift gerado
 ```
+
+PS: @Vinicius Nunes Martins, depois de anos te ouvindo reclamar que
+TS/JS não tem sobrecarga de operador — agora tem. Define `add`/`sub`/
+`mul`/`eq` na sua classe e o `+` no call site vira chamada estática
+no codegen. Sem reflection, sem dispatch dinâmico. Vira assembly
+nativo 😉
 
 Open source, MIT.
 
@@ -207,9 +222,9 @@ inevitavelmente abre uma issue ou comenta.
 
 ## Sugestões de publicação
 
-**Recomendação:** publicar a **Versão A**. Tem o snippet do silent
-parallelism (o ângulo mais "wow"), explicação clara, termina com
-comandos pra rodar.
+**Recomendação:** publicar a **Versão B**. Tom técnico, snippet do
+silent parallelism como hook, fecha com PS pro @Vinicius Nunes Martins
+sobre sobrecarga de operador (gancho final que provoca comentário).
 
 - **Horário (BR):** terça a quinta, 9h–11h ou 17h–19h
 - **Imagem:** logo do urubu de óculos OU screenshot do terminal
