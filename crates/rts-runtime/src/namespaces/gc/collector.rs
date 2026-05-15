@@ -21,7 +21,10 @@
 //! path remains the only reclamation mechanism. This preserves backwards
 //! compatibility while the JIT path matures.
 
-use super::handles::{live_handle_count, mark_handle, sweep_all_shards};
+use super::handles::{
+    Color, children_of, free_handle, live_handle_count, mark_handle, possible_roots,
+    rc_dec_raw, rc_inc_raw, rc_strong_count, set_slot_color, slot_color, sweep_all_shards,
+};
 use super::stack_map_registry;
 
 // ─── Core collector ──────────────────────────────────────────────────────────
@@ -308,6 +311,107 @@ fn stack_high_addr() -> usize {
     }
 }
 
+// ─── Bacon-Rajan cycle collector ─────────────────────────────────────────────
+//
+// Algoritmo: Bacon & Rajan (2001) "Concurrent Cycle Collection in Reference
+// Counted Systems", adaptado para single-threaded collection sobre o
+// possible_roots set preenchido por rc_dec_handle.
+//
+// Três fases:
+//   1. mark_gray(S)  — percorre S, decrementa rc dos filhos, colore Gray
+//   2. scan(S)       — restaura rc dos filhos vivos (rc > 0 após mark_gray)
+//   3. collect_white — libera o que ficou White (rc == 0 → parte de ciclo)
+
+fn mark_gray(handle: u64) {
+    if slot_color(handle) == Some(Color::Gray) {
+        return;
+    }
+    set_slot_color(handle, Color::Gray);
+    for child in children_of(handle) {
+        rc_dec_raw(child);
+        mark_gray(child);
+    }
+}
+
+fn scan_gray(handle: u64) {
+    if slot_color(handle) != Some(Color::Gray) {
+        return;
+    }
+    if rc_strong_count(handle) > 0 {
+        scan_black(handle);
+    } else {
+        set_slot_color(handle, Color::White);
+        for child in children_of(handle) {
+            scan_gray(child);
+        }
+    }
+}
+
+fn scan_black(handle: u64) {
+    set_slot_color(handle, Color::Black);
+    for child in children_of(handle) {
+        rc_inc_raw(child);
+        if slot_color(child) != Some(Color::Black) {
+            scan_black(child);
+        }
+    }
+}
+
+fn collect_white(handle: u64, garbage: &mut Vec<u64>) {
+    if slot_color(handle) == Some(Color::White) {
+        set_slot_color(handle, Color::Black);
+        for child in children_of(handle) {
+            collect_white(child, garbage);
+        }
+        garbage.push(handle);
+    }
+}
+
+/// Executa o cycle collector de Bacon-Rajan sobre o possible_roots set.
+///
+/// Remove entradas obsoletas (handles já liberados ou não-Purple), aplica
+/// mark_gray + scan + collect_white e libera os ciclos detectados.
+/// Retorna número de handles liberados.
+pub fn collect_cycles() -> usize {
+    // Drena o purple set sem manter o lock durante o traversal.
+    let candidates: Vec<u64> = {
+        let mut guard = possible_roots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    };
+
+    // Filtra duplicatas e entradas obsoletas.
+    let mut roots: Vec<u64> = candidates
+        .into_iter()
+        .filter(|&h| slot_color(h) == Some(Color::Purple))
+        .collect();
+    roots.sort_unstable();
+    roots.dedup();
+
+    // Fase 1: mark_gray em todos os candidatos.
+    for &h in &roots {
+        mark_gray(h);
+    }
+
+    // Fase 2: scan (restaura objetos vivos, deixa brancos os ciclicos).
+    for &h in &roots {
+        scan_gray(h);
+    }
+
+    // Fase 3: collect_white — coleta os handles brancos (ciclos mortos).
+    let mut garbage: Vec<u64> = Vec::new();
+    for &h in &roots {
+        collect_white(h, &mut garbage);
+    }
+
+    let freed = garbage.len();
+    for h in garbage {
+        free_handle(h);
+    }
+    freed
+}
+
 // ─── GC entry points ─────────────────────────────────────────────────────────
 
 /// Triggers a full mark+sweep cycle.
@@ -336,14 +440,34 @@ pub extern "C" fn __RTS_FN_NS_GC_COLLECT_VEC(roots_vec: u64) -> i64 {
     collect(&[]) as i64
 }
 
-/// Incremental collection step. No-op until incremental pacing is implemented.
+/// Incremental collection step. Roda o Bacon-Rajan cycle collector.
 #[unsafe(no_mangle)]
 pub extern "C" fn __RTS_FN_NS_GC_COLLECT_DEBT() {
-    collect_debt();
+    collect_cycles();
 }
 
 /// Live handle count. Useful for benchmarks and leak detection.
 #[unsafe(no_mangle)]
 pub extern "C" fn __RTS_FN_NS_GC_LIVE_COUNT() -> i64 {
     live_handle_count() as i64
+}
+
+/// RC increment — chamado pelo codegen quando um handle é atribuído a variável.
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_GC_RC_INC(handle: u64) {
+    super::handles::rc_inc_handle(handle);
+}
+
+/// RC decrement — chamado pelo codegen quando uma variável sai de escopo.
+/// Libera imediatamente se rc chega a 0; adiciona ao possible_roots se cai mas não zera.
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_GC_RC_DEC(handle: u64) {
+    super::handles::rc_dec_handle(handle);
+}
+
+/// Executa o cycle collector de Bacon-Rajan explicitamente.
+/// Retorna número de handles liberados.
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_GC_COLLECT_CYCLES() -> i64 {
+    collect_cycles() as i64
 }

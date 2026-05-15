@@ -15,7 +15,7 @@
 use std::cell::Cell;
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
 // Layout do handle (gen/slot/shard) e' compartilhado com `ui::store` via
 // `crate::abi::handles` (#283). Mudancas aqui invalidam handles existentes.
@@ -365,9 +365,49 @@ pub struct Instance {
 #[derive(Debug)]
 struct Slot {
     generation: u16,
-    /// Set during GC mark phase. Cleared at sweep start and after each cycle.
+    /// Legacy mark+sweep bit. Mantido durante transição para RC.
     marked: bool,
+    /// Contagem de referências fortes. 1 = só a HandleTable segura o slot.
+    /// 0 nunca ocorre em slot vivo — free é imediato ao chegar em 0.
+    strong: AtomicU32,
+    /// Bacon-Rajan color (Color::Black por padrão).
+    color: AtomicU8,
     entry: Entry,
+}
+
+/// Bacon-Rajan colors para detecção de ciclos.
+///
+/// Transições:
+/// - `Black`  → objeto confirmado vivo (rc_inc restaura de Purple).
+/// - `Purple` → candidato a ciclo (rc_dec sem zerar o count).
+/// - `Gray`   → visitado durante mark_gray do cycle collector.
+/// - `White`  → não alcançável após scan; liberado em collect_white.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Color {
+    Black  = 0,
+    Purple = 1,
+    Gray   = 2,
+    White  = 3,
+}
+
+impl Color {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Color::Purple,
+            2 => Color::Gray,
+            3 => Color::White,
+            _ => Color::Black,
+        }
+    }
+}
+
+/// Conjunto de handles candidatos a ciclo (Bacon-Rajan "purple set").
+/// Preenchido por `rc_dec_handle` quando count cai mas não chega a zero.
+static POSSIBLE_ROOTS: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
+
+pub fn possible_roots() -> &'static Mutex<Vec<u64>> {
+    POSSIBLE_ROOTS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 #[derive(Debug, Default)]
@@ -413,6 +453,8 @@ impl HandleTable {
         if let Some(table_slot) = self.free_list.pop() {
             let slot = &mut self.slots[table_slot as usize];
             slot.generation = slot.generation.wrapping_add(1);
+            slot.strong.store(1, Ordering::Relaxed);
+            slot.color.store(Color::Black as u8, Ordering::Relaxed);
             slot.entry = entry;
             return encode(slot.generation, shard_idx, table_slot);
         }
@@ -420,6 +462,8 @@ impl HandleTable {
         self.slots.push(Slot {
             generation: 1,
             marked: false,
+            strong: AtomicU32::new(1),
+            color: AtomicU8::new(Color::Black as u8),
             entry,
         });
         encode(1, shard_idx, table_slot)
@@ -826,6 +870,219 @@ pub fn with_two_entries<R>(
         let eb = gb.as_ref().and_then(|g| g.get(hb));
         f(ea, eb)
     }
+}
+
+/// Incrementa a contagem de referências de um handle.
+///
+/// Se o handle estava Purple (candidato a ciclo), restaura para Black —
+/// significa que alguém ainda tem uma referência forte, não é ciclo.
+///
+/// No-op para handle inválido ou já liberado.
+pub fn rc_inc_handle(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    let guard = shard_for_handle(handle)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some((expected_gen, _, slot_idx)) = decode(handle) else { return };
+    let Some(slot) = guard.slots.get(slot_idx as usize) else { return };
+    if slot.generation != expected_gen || matches!(slot.entry, Entry::Free) {
+        return;
+    }
+    slot.strong.fetch_add(1, Ordering::Relaxed);
+    // Restaurar para Black: handle tem nova referência, não é candidato a ciclo.
+    slot.color
+        .compare_exchange(
+            Color::Purple as u8,
+            Color::Black as u8,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        )
+        .ok();
+}
+
+/// Decrementa a contagem de referências de um handle.
+///
+/// - Se count chega a 0: libera o handle imediatamente via `free_handle`.
+/// - Se count cai mas não chega a 0: marca Purple e adiciona ao `possible_roots`
+///   para inspeção pelo cycle collector (Bacon-Rajan).
+///
+/// No-op para handle inválido ou já liberado.
+pub fn rc_dec_handle(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    let needs_free = {
+        let guard = shard_for_handle(handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some((expected_gen, _, slot_idx)) = decode(handle) else { return };
+        let Some(slot) = guard.slots.get(slot_idx as usize) else { return };
+        if slot.generation != expected_gen || matches!(slot.entry, Entry::Free) {
+            return;
+        }
+        let prev = slot.strong.fetch_sub(1, Ordering::Release);
+        if prev <= 1 {
+            // count foi de 1 → 0; liberar após soltar o lock.
+            true
+        } else {
+            // count > 0 após decremento — possível raiz de ciclo.
+            slot.color.store(Color::Purple as u8, Ordering::Relaxed);
+            false
+        }
+    };
+    if needs_free {
+        free_handle(handle);
+    } else {
+        possible_roots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(handle);
+    }
+}
+
+/// Lê a contagem de referências atual de um handle. 0 = inválido/liberado.
+pub fn rc_strong_count(handle: u64) -> u32 {
+    if handle == 0 {
+        return 0;
+    }
+    let guard = shard_for_handle(handle)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some((expected_gen, _, slot_idx)) = decode(handle) else { return 0 };
+    let Some(slot) = guard.slots.get(slot_idx as usize) else { return 0 };
+    if slot.generation != expected_gen || matches!(slot.entry, Entry::Free) {
+        return 0;
+    }
+    slot.strong.load(Ordering::Relaxed)
+}
+
+/// Lê e define a color Bacon-Rajan de um handle.
+/// Retorna `None` se o handle é inválido.
+pub fn slot_color(handle: u64) -> Option<Color> {
+    if handle == 0 {
+        return None;
+    }
+    let guard = shard_for_handle(handle)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some((expected_gen, _, slot_idx)) = decode(handle) else { return None };
+    let Some(slot) = guard.slots.get(slot_idx as usize) else { return None };
+    if slot.generation != expected_gen || matches!(slot.entry, Entry::Free) {
+        return None;
+    }
+    Some(Color::from_u8(slot.color.load(Ordering::Relaxed)))
+}
+
+pub fn set_slot_color(handle: u64, color: Color) {
+    if handle == 0 {
+        return;
+    }
+    let guard = shard_for_handle(handle)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some((expected_gen, _, slot_idx)) = decode(handle) else { return };
+    let Some(slot) = guard.slots.get(slot_idx as usize) else { return };
+    if slot.generation != expected_gen || matches!(slot.entry, Entry::Free) {
+        return;
+    }
+    slot.color.store(color as u8, Ordering::Relaxed);
+}
+
+/// Decrementa strong count diretamente (sem marcar Purple, sem possible_roots).
+/// Usado internamente pelo cycle collector durante mark_gray — evita recursão.
+pub fn rc_dec_raw(handle: u64) -> u32 {
+    if handle == 0 {
+        return 0;
+    }
+    let guard = shard_for_handle(handle)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some((expected_gen, _, slot_idx)) = decode(handle) else { return 0 };
+    let Some(slot) = guard.slots.get(slot_idx as usize) else { return 0 };
+    if slot.generation != expected_gen || matches!(slot.entry, Entry::Free) {
+        return 0;
+    }
+    let prev = slot.strong.fetch_sub(1, Ordering::Relaxed);
+    prev.saturating_sub(1)
+}
+
+/// Incrementa strong count diretamente (sem restaurar cor).
+/// Usado internamente pelo cycle collector durante scan_gray.
+pub fn rc_inc_raw(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    let guard = shard_for_handle(handle)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some((expected_gen, _, slot_idx)) = decode(handle) else { return };
+    let Some(slot) = guard.slots.get(slot_idx as usize) else { return };
+    if slot.generation != expected_gen || matches!(slot.entry, Entry::Free) {
+        return;
+    }
+    slot.strong.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Retorna handles filhos de um Entry (para traversal do cycle collector).
+/// Mesma lógica de mark() mas sem modificar o estado — só leitura.
+pub fn children_of(handle: u64) -> Vec<u64> {
+    if handle == 0 {
+        return Vec::new();
+    }
+    with_entry(handle, |entry| {
+        let mut out = Vec::new();
+        match entry {
+            Some(Entry::Function(d)) => {
+                if d.prototype_handle != 0 {
+                    out.push(d.prototype_handle);
+                }
+                if d.has_bound_this && d.bound_this != 0 {
+                    out.push(d.bound_this as u64);
+                }
+                for v in &d.bound_args {
+                    if *v != 0 {
+                        out.push(*v as u64);
+                    }
+                }
+            }
+            Some(Entry::Map(m)) => {
+                for v in m.values() {
+                    if *v != 0 {
+                        out.push(*v as u64);
+                    }
+                }
+            }
+            Some(Entry::Vec(v)) => {
+                for h in v.iter() {
+                    if *h != 0 {
+                        out.push(*h as u64);
+                    }
+                }
+            }
+            Some(Entry::Proxy { target, handler }) => {
+                if *target != 0 {
+                    out.push(*target);
+                }
+                if *handler != 0 {
+                    out.push(*handler);
+                }
+            }
+            Some(Entry::Closure { fn_ptr: _, env }) => {
+                if *env != 0 {
+                    out.push(*env);
+                }
+            }
+            Some(Entry::Instance(inst)) => {
+                if inst.class != 0 {
+                    out.push(inst.class);
+                }
+            }
+            _ => {}
+        }
+        out
+    })
 }
 
 /// Count of currently live handles (allocated minus freed).
