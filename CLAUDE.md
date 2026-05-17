@@ -23,16 +23,27 @@
 ## Quick reference
 
 ```powershell
-# Dev iteration (use this 95% of the time)
-cargo run -- run file.ts
-cargo run -- test tests/foo.test.ts
-cargo run -- ir file.ts
+# Dev iteration — run in this order before testing a file:
+cargo test                          # 1. Rust unit tests first
+cargo run -- test tests/foo.test.ts # 2. then TS suite (or full suite)
+cargo run -- run file.ts            # 3. only then run individual files if needed
+cargo run -- ir file.ts             # inspect Cranelift IR
 
 # Pre-merge final validation only
 cargo build --release
 cargo test --release --lib
 target/release/rts.exe test
 ```
+
+**Test order rule:** always run `cargo test` → `cargo run -- test` before reaching for
+`cargo run -- run file.ts`. Running a one-off file directly skips validation and creates
+throwaway scripts. If you need a scratch file, delete it after.
+
+## Code language rules
+
+- **All code in English**: identifiers, comments, doc comments, function descriptions, inline notes.
+- No Portuguese (or any other language) inside source files — not in `//`, `///`, `/* */`, or string literals used as documentation.
+- Communication with the user stays in Portuguese; everything inside `.rs`/`.ts` files stays in English.
 
 If any rule in this file conflicts with a user instruction, ask for confirmation — do not decide alone.
 If a rule is stale (code no longer matches), update the rule file in the same PR.

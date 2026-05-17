@@ -2,8 +2,8 @@
 
 ## Conventions
 
-- Code language: Rust (English identifiers)
-- Communication language: Portuguese (with user); English in code/docs/commits
+- Code language: Rust (English identifiers, comments, doc comments, fn descriptions — all English, no exceptions)
+- Communication language: Portuguese (with user); everything inside `.rs`/`.ts` source files stays in English
 - Commits: conventional commits — `feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `chore:`
 - New namespace must be registered in `abi::SPECS` (and `rts.d.ts` is generated from there)
 - `rts.d.ts` contains only `declare module "rts"` — do not add other modules
@@ -19,15 +19,20 @@
 
 **Daily development: use `cargo run --`**
 
+Run in this order — do not skip steps:
+
 ```powershell
 $env:RUST_BACKTRACE = "full"
-cargo run -- run file.ts                   # run via JIT
-cargo run -- test tests/foo.test.ts        # run single test file
-cargo run -- test                          # run full TS suite
+cargo test                                 # 1. Rust unit tests
+cargo run -- test tests/foo.test.ts        # 2. TS suite (single file or full)
+cargo run -- run file.ts                   # 3. only if specifically needed
 cargo run -- ir file.ts                   # inspect Cranelift IR
 cargo run -- compile -p file.ts output    # AOT compile
-cargo test                                 # Rust unit tests
 ```
+
+**Test order rule:** always run `cargo test` → `cargo run -- test` before reaching for
+`cargo run -- run file.ts`. Running a one-off file directly skips validation and creates
+throwaway scripts that accumulate. If a scratch file is needed, delete it after.
 
 `cargo run` always recompiles stale crates before running — no need to `cargo build` first.
 Debug binary is ~10× slower than release but compiles ~3× faster. Fine for correctness work.
