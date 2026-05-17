@@ -1,136 +1,63 @@
-# Features ativas — capacidades, parallelism, async/Promise/Function
+# Active features — capabilities, parallelism, async/Promise/Function
 
-## Pipeline HIR → MIR → Cranelift (routing hibrido, default ON)
-
-Fase 3 do `RTS_REFACTOR.md` entregue: o crate `rts-mir` esta ativo
-por default (commits f7b924b/23dd4b7). Pipeline atual:
+## MIR pipeline (active by default)
 
 ```
-TS → SWC → AST → HIR (rts-hir) → MIR (rts-mir) → inline (fixed-point) → optimize (fold→fma→cse→dce) → mir_codegen → Cranelift
-                                              ↘ AST autoritativo (fallback)
+TS → SWC → AST → HIR → MIR → inline (fixed-point) → optimize (fold→fma→cse→dce)
+                                                    → mir_codegen → Cranelift
+                                                    ↘ AST fallback (automatic, silent)
 ```
 
-Fase 4 em progresso (5/8 entregues): atomics no MIR (4.1), inline +
-integracao + fixed-point (4.2/4.3/4.7), CSE intra-bloco (4.5), FMA
-fusion `a*b+c → Fma` (4.8), smoke e2e + arr[i]=v (4.4/4.6). Restam
-escape analysis, SIMD e narrow storage real.
+MIR capabilities: integer/float arithmetic, bitwise, shifts, comparisons, casts; full
+control flow (if/else, while, do-while, for, break/continue, ternary→Select,
+switch→br_table, throw→Trap, try/finally phase 1); SSA mutation via block params; cross-fn
+calls + mutual recursion; extern calls to RTS namespaces via `CallExtern`; intrinsic
+inlining (math.sqrt, abs/min/max f64/i64); string literals (data segment + StrPtr);
+namespace constants (math.PI); simple arrays via `collections.vec_*`; automatic GC stack
+maps via `declare_value_needs_stack_map`.
 
-Cada user fn tenta o caminho HIR→MIR→Cranelift; se bate em construct
-ainda nao modelado (member em `this`/objetos, classes, async/await,
-address-taken fns, string em params/ret de user fn), cai automatico
-no codegen AST. Bail e' silencioso e nao quebra semantica.
+Unmodeled constructs bail to AST: member on `this`/objects, classes, async/await,
+address-taken fns, string params/returns.
 
-Variavel `RTS_USE_MIR`:
+MIR passes (run in order: fold → fma → cse → dce, then inline in fixed-point up to 4 iters):
+- `fold.rs` — constant folding + strength reduction (mul→shl, urem→band, etc.)
+- `fma.rs` — FMA fusion `a*b+c → Fma` (conservative: only when FMul has 1 use)
+- `cse.rs` — intra-block common subexpression elimination
+- `dce.rs` — dead code elimination with fixed-point (preserves side-effecting insts)
+- `inline.rs` — small function inlining, `INLINE_BUDGET=16`, no recursion
+- `narrow.rs` — I8/U8 (mask 0xFF) and I16/U16 (mask 0xFFFF) canonicalization
+- `verify.rs` — invariant checks
 
-| Valor | Comportamento |
-|---|---|
-| unset / `1` / `on` / `all` | MIR ON (default) |
-| `0` / `off` / `none` | AST only |
-| `fn1,fn2,...` | MIR so' pras fns listadas |
+## Active language capabilities (codegen)
 
-**Capacidades MIR:** literais (int/float/bool/string/null/undefined),
-aritmetica inteira/float, bitwise, shifts, comparacoes, casts; control
-flow completo (if/else, while, do-while, for classico, break/continue
-com loop_stack, ternary→Select, switch via br_table, throw→Trap,
-try/finally fase 1); mutacao SSA via block params (`let i = i + 1` em
-loops); cross-fn calls (CallUser) + recursao mutua; auto-recursao bail
-(TCO so' no AST); extern calls para namespaces RTS via `CallExtern` +
-resolver via SPECS; intrinsic inlining (math.sqrt, abs/min/max
-f64/i64); string literais (`StrLit` data segment + StrPtr ptr+len);
-namespace constants (math.PI, math.E); arrays simples via
-`collections.vec_*`; GC stack maps automaticos via
-`declare_value_needs_stack_map`.
-
-**Metricas atuais:** 438 user fns reais da suite TS rodam pelo MIR.
-`cargo test --release --lib` 12/12; `rts-hir` 27/27; `rts-mir` **59/59**
-(+8 vs Fase 3 final, cobrindo inline/CSE/FMA); `rts-codegen --lib
-mir_codegen` **61/61** (+8 vs Fase 3); `rts.exe test` 622/632 (mesmas
-10 falhas pre-existentes do AST).
-
-## Capacidades de linguagem ativas (codegen)
-
-- Object/array literals: `{k: v}` e `[1,2,3]` via
-  `collections.map_*`/`vec_*`.
-- Classes: constructor, method, this, extends, super(args),
-  super.method(args), static methods, getters/setters. Instance
-  armazena `__rts_class` para dispatch virtual real (override em
-  subclasse roteado via comparacao de string sobre o tag de
-  runtime).
-- Operator overload Rust-style: `a + b` vira `a.add(b)` em
-  compile-time quando classe define o metodo
-  (`add`/`sub`/`mul`/.../`eq`/`lt`/`bit_*`).
-- for...of em arrays; bind herda classe quando array tem anotacao
-  `: C[]`.
-- try/catch/finally fase 1: slot de erro thread-local, sem unwind
-  real (#128 rastreia fase 2).
-- String equality: `s1 == s2` compara conteudo via `gc.string_eq`.
-- async/await com pipeline Promise-centric (ver secao abaixo).
-- Function class — `.call/.apply/.bind/.toString` + `.name/.length`
-  + `new Function("body")` via eval em runtime.
-- Destructuring (#210): array/objeto, defaults, rest, aninhado,
-  em params de fn/arrow, em for-of, em catch, alias `{a: b}`.
-- Builtins JS expandidos (epic #226 em progresso): Array
-  (indexOf/lastIndexOf/includes com fromIndex, reverse, shift/
-  unshift, slice, concat, fill, flat/flatMap, splice, findLast/
-  findLastIndex, reduceRight, copyWithin, sort com strings,
-  values/keys/entries, toSorted/toReversed/toSpliced/with,
-  Array.from(length) e Array.from(arr)); Object (entries, assign,
-  freeze, fromEntries, seal, isFrozen, isSealed, getPrototypeOf,
-  defineProperty); Math (sign, hypot, expm1, log1p, fround,
-  sinh/cosh/tanh/asinh/acosh/atanh, imul, clz32 + SQRT2/SQRT1_2/
-  LN2/LN10/LOG2E/LOG10E); String (split com limit, startsWith/
-  endsWith com offset, match/search/matchAll via regex); Symbol
-  (Symbol/Symbol.for/keyFor/description + well-known iterator/
-  asyncIterator/hasInstance/toPrimitive/toStringTag); URL/
-  URLSearchParams completos; Date setters (setFullYear/Month/Date/
-  Hours/Minutes/Seconds + UTC variants), getTimezoneOffset,
-  toUTCString/toDateString/toJSON/toLocaleString/toTimeString;
-  TextEncoder/TextDecoder; encodeURIComponent/decodeURIComponent;
-  WeakMap/WeakSet (semantica strong por enquanto, #217); Boolean
-  class com toString/valueOf; parseInt com radix.
+- **Object/array literals**: `{k: v}` and `[1,2,3]` via `collections.map_*`/`vec_*`
+- **Classes**: constructor, method, `this`, `extends`, `super(args)`, `super.method()`, static methods, getters/setters. Instance stores `__rts_class` for real virtual dispatch.
+- **Operator overload**: `a + b` → `a.add(b)` at compile-time when class defines the method (`add`/`sub`/`mul`/.../`eq`/`lt`/`bit_*`)
+- **for...of** over arrays; bind inherits class when array has `: C[]` annotation
+- **try/catch/finally phase 1**: thread-local error slot, no real unwind (#128 tracks phase 2)
+- **String equality**: `s1 == s2` compares content via `gc.string_eq`
+- **async/await**: Promise-centric pipeline (see below)
+- **Function class**: `.call/.apply/.bind/.toString` + `.name/.length` + `new Function("body")`
+- **Destructuring**: array/object, defaults, rest, nested, in fn/arrow params, for-of, catch, `{a: b}` alias
 
 ## Silent parallelism (Level-1)
 
-O codegen tem 3 passes que reescrevem padroes TS comuns para
-chamadas `parallel.*` automaticamente. User nao precisa mencionar
-threads/workers:
+Three codegen passes rewrite common TS patterns to `parallel.*` automatically. User does not need to mention threads:
 
-- **`array_methods_pass`** — detecta `arr.map(fn)`,
-  `arr.forEach(fn)`, `arr.reduce(fn, init)` quando `fn` eh Ident de
-  user fn → reescreve para `parallel.map/for_each/reduce`. Roda
-  primeiro.
-- **`reduce_pass`** — detecta padrao classico de acumulador
-  (`let s = 0; for (x of arr) s = s + EXPR;` ou `s += EXPR`) e
-  reescreve para `parallel.reduce`. So aceita ops associativas
-  (+, *).
-- **`purity_pass`** — detecta `for...of` cujo corpo so chama
-  membros `pure: true` de namespaces e nao tem assignments →
-  reescreve para `parallel.for_each`.
+- **`array_methods_pass`** — `arr.map(fn)`, `arr.forEach(fn)`, `arr.reduce(fn, init)` when `fn` is a user fn ident → rewrites to `parallel.map/for_each/reduce`. Runs first.
+- **`reduce_pass`** — classic accumulator pattern (`let s = 0; for (x of arr) s += EXPR`) → `parallel.reduce`. Only associative ops (+, *).
+- **`purity_pass`** — `for...of` whose body only calls `pure: true` namespace members and has no assignments → `parallel.for_each`.
 
-Os 3 passes cobrem top-level + body de cada user fn. Counters
-compartilhados sem colisao de nomes. 96 fns marcadas `pure: true`
-hoje (math, string, num, fmt, path, hash, mem) — base do
-reconhecimento.
+96 functions marked `pure: true` today (math, string, num, fmt, path, hash, mem).
+`parallel.*` accepts array literals, variables, and function return values.
 
-`parallel.*` aceita arrays literais, em variavel, e retornados de
-fn (todos viram Vec<i64> via codegen de array literal). Bridge pra
-Buffer e typed arrays eh follow-up.
+Spec: `docs/specs/silent-parallelism.md`.
 
-Spec detalhada: `docs/specs/silent-parallelism.md`.
+## async / Promise / Function (#437)
 
-## async / Promise / Function (Promise-centric, #437)
-
-Subsistema unificado implementado em PRs #428-#437. Design proposto
-pelo @drysius: Promise concentra spawn+state; Function eh payload
-(fn_ptr + bound_args).
-
-### Pipeline `async function`
+`async function f(a, b)` is transformed by `expand_async_functions`:
 
 ```
-async function f(a, b) { body }
-
-=> (apos expand_async_functions)
-
 function __async_inner_f(a, b): i64 { body }
 function f(a, b): i64 {
     const __args = [a, b];
@@ -138,51 +65,20 @@ function f(a, b): i64 {
 }
 ```
 
-`promise.create(fn_handle, args_vec)` em Rust:
-- Aloca PromiseAsync pendente
-- Resolve fn (handle Function ou ptr direto via
-  `resolve_callback_ptr`)
-- `rt.spawn_blocking(move || invoke + settle)`
-- Settle automatico: `resolve(retval)` ou `reject(err)` baseado em
-  thread-local error slot
+`promise.create(fn_handle, args_vec)`: allocates pending PromiseAsync, resolves fn, calls
+`rt.spawn_blocking(move || invoke + settle)`. Auto-settles via resolve/reject based on
+thread-local error slot.
 
-`await x` → `promise.wait(x)` (bloqueia em oneshot, propaga
-rejection via error slot).
+`await x` → `promise.wait(x)` (blocks on oneshot, propagates rejection via error slot).
 
-### Function class
+`Entry::Function { fn_ptr, arity, name, bound_this, bound_args, is_arrow, source, keep_alive }`.
+Trampoline `invoke_n` transmutes to `extern "C" fn(i64...) -> i64` per arity up to 8.
+`new Function("a", "body")` via `eval_compile::compile_function` → parser+JIT pipeline.
 
-- `Entry::Function { fn_ptr, arity, name, bound_this, bound_args,
-  is_arrow, source, keep_alive }`
-- `__RTS_FN_GL_FUNCTION_REIFY/CALL/APPLY/BIND/NAME/LENGTH/TO_STRING/NEW`
-- Trampolim `invoke_n` faz `transmute` para `extern "C" fn(i64...)
-  -> i64` por aridade ate 8
-- `new Function("a", "body")` via `eval_compile::compile_function`
-  → pipeline parser+JIT → JITModule mantido vivo via
-  `Arc<Mutex<dyn Any>>` no `keep_alive`
+Known limitations:
+- `this` binding in non-arrow fn: thisArg ignored in `.call(thisArg)`
+- `fn.toString()` on static user fn: `"function name() { [native code] }"`
+- `fn.prototype`, `arguments`: do not exist
+- `invoke_n` arity > 8: panic
 
-### Integracao Promise+Function
-
-- `promise.then(p, fn)` aceita ptr direto OU handle Function (de
-  `bind()` ou `new Function`)
-- `resolve_callback_ptr` detecta o tipo via `Entry::Function` lookup
-- `userFn.call(...)` em async fn retorna Promise (porque `f` foi
-  reescrita pra retornar `promise.create(...)`)
-
-### Limitacoes conscientes
-
-- `this` binding em fn nao-arrow: thisArg ignorado em
-  `.call(thisArg)` (RTS user fns sem slot reservado)
-- `fn.toString()` em user fn estatica: `"function name() { [native
-  code] }"` (source nao preservado)
-- `fn.prototype`, `arguments`: nao existem
-- `new Function("async ...")`: eval modo native nao permite async
-  no top-level
-- `invoke_n` aridade > 8: panic (raro em pratica)
-
-Spec detalhada: `docs/specs/async-promise-function.md`.
-
-## Disciplina de regressao zero
-
-Rever a `REGRA OBRIGATORIA: ZERO REGRESSAO ANTES DE MERGE` em
-`00-meta.md`. Em projeto com IA acelerando velocidade, eh essa
-regra que mantem a suite confiavel ao longo de centenas de PRs.
+Spec: `docs/specs/async-promise-function.md`.

@@ -1,122 +1,60 @@
-# Otimizacoes de codegen + layout de artefatos + docs
+# Codegen notes — optimizations, backlog, artifact layout
 
-> Nota: paths de codegen abaixo vivem em
-> `crates/rts-codegen/src/codegen/lower/` (caminho AST autoritativo) e
-> `crates/rts-codegen/src/codegen/mir_codegen/` (camada MIR ativa por
-> default). HIR + MIR estao em producao desde Fase 3 do
-> `RTS_REFACTOR.md` (commits f7b924b/23dd4b7).
+Codegen paths:
+- `crates/rts-codegen/src/codegen/lower/` — AST authoritative fallback
+- `crates/rts-codegen/src/codegen/mir_codegen/` — MIR layer (active by default)
 
-## Camada MIR (`mir_codegen/`) — paralela ao codegen AST
+## MIR codegen layer
 
-`crates/rts-codegen/src/codegen/mir_codegen/` consome `MirFunc` do
-crate `rts-mir` e emite Cranelift IR via `FunctionBuilder` 1:1.
-`hint_bridge` converte `CraneliftTypeHint` em `cl::Type`; `lower.rs`
-traduz `Inst`/`Terminator`; `extern_resolver_default()` resolve
-namespaces RTS via `crate::abi::SPECS`.
+`mir_codegen/` consumes `MirFunc` from `rts-mir` and emits Cranelift IR via `FunctionBuilder`.
+`hint_bridge` converts `CraneliftTypeHint` → `cl::Type`; `lower.rs` translates `Inst`/`Terminator`;
+`extern_resolver_default()` resolves RTS namespaces via `crate::abi::SPECS`.
 
-Routing hibrido em `compile_user_fn`: cada user fn tenta MIR; bail
-silencioso para AST quando bate em construct nao modelado (member em
-this/objetos, classes, async/await, address-taken fns, string em
-params/ret de user fn). Default ON; `RTS_USE_MIR=0` desliga,
-`RTS_USE_MIR=fn1,fn2,...` restringe.
+Hybrid routing in `compile_user_fn`: each user fn tries MIR; silent bail to AST on unmodeled
+constructs. Default ON; `RTS_USE_MIR=0` disables; `RTS_USE_MIR=fn1,fn2` restricts.
 
-Optimizacoes a nivel MIR. `optimize()` roda na ordem:
-**fold → fma → cse → dce**. Mais `inline` em fixed-point (max 4
-iteracoes com `optimize` entre passadas) entre lower e optimize no
-`try_compile_via_mir`.
+MIR pass order: `inline (fixed-point, 4 iters)` → `fold → fma → cse → dce`.
+Atomics in `mir_codegen`: `Inst::AtomicLoad/Store/Rmw/Cas/Fence` map directly to Cranelift `atomic_*` with `MemOrder`/`RmwOp`.
 
-- `passes/fold.rs` — constant folding (IAdd/ISub/IMul/SDiv/SRem/BAnd/
-  BOr/BXor de IConst→IConst) + strength reduction (mul→shl, urem→band,
-  sdiv→sshr, ops com const→`*Imm`)
-- `passes/fma.rs` — FMA fusion `a*b+c → Fma`, conservador (so funde
-  quando o `FMul` tem 1 use, evitando duplicar trabalho) (etapa 4.8)
-- `passes/cse.rs` — Common Subexpression Elimination intra-bloco
-  (etapa 4.5)
-- `passes/dce.rs` — eliminacao de codigo morto com fixed-point
-  (preserva side-effecting: Store, CallExtern, AtomicStore/Rmw/Cas,
-  Fence, DeclareGcValue)
-- `passes/inline.rs` — inlining de fns pequenas, `INLINE_BUDGET=16`,
-  elegibilidade conservadora (sem recursao); rodado em fixed-point
-  ate 4 iters via `MIR_CACHE` thread-local + pre-registro de
-  signatures HIR (etapas 4.2/4.3/4.7)
-- `passes/narrow.rs` — canonicalizacao I8/U8 (mask 0xFF) e I16/U16
-  (mask 0xFFFF) apos IAdd/ISub/IMul/INeg/IShl
-- `passes/verify.rs` — invariantes (block ids match position,
-  ValueIds em range, params count consistente)
-- Intrinsic inlining: tag `Intrinsic` na spec do namespace gera Inst
-  especializado (Sqrt, FAbs, FMin/FMax, IAbs, IMin/IMax) em vez de
-  `CallExtern`; `mir_codegen` baixa direto pra IR Cranelift nativa.
-- Atomics no `mir_codegen` (etapa 4.1): `Inst::AtomicLoad`/`AtomicStore`/
-  `AtomicRmw`/`AtomicCas`/`Fence` baixam direto pra `atomic_*` do
-  Cranelift com mapeamento `MemOrder`/`RmwOp`.
+## Notable codegen optimizations
 
-## Otimizacoes de codegen notaveis
+- **Intrinsics inline** (`abi::Intrinsic`): `sqrt`, `abs_f64`, `min/max_f64`, `abs_i64`, `min/max_i64`, `random_f64` — emitted as Cranelift IR in `lower_intrinsic`
+- **Tail call optimization**: user functions in `CallConv::Tail`; `return f(x)` in tail position emits `return_call` (requires `preserve_frame_pointers=true` on x86-64)
+- **First-class function pointers** (#97 phase 1): `Expr::Ident` resolving a user fn materializes `func_addr` as i64; call via local ident does `call_indirect` with provisional Tail signature
+- **Jump table switch**: when all non-default cases are integer literals, uses `cranelift_frontend::Switch`
+- **Imm forms**: `x + N` / `x & MASK` / `x << K` emit `iadd_imm` / `band_imm` / `ishl_imm` — no intermediate iconst
+- **MemFlags::trusted** on loads/stores for globals and RNG state
+- **f64 modulo** via libc `fmod`
+- **Namespace constants** (`math.PI` without parens) via `MemberKind::Constant` + `emit_constant_load`
+- **Function class**: trampoline `invoke_n` dispatches by arity up to 8 via transmute to `extern "C" fn(i64...) -> i64`
+- **expand_async_functions**: emits `f = (args) => promise.create(__async_inner_f, args)`
 
-- **Intrinsics inline** (`abi::Intrinsic`): `sqrt`, `abs_f64`,
-  `min/max_f64`, `abs_i64`, `min/max_i64`, `random_f64` — emitidos
-  como IR Cranelift direto em `lower_intrinsic`
-- **Tail call optimization**: user functions em `CallConv::Tail`;
-  `return f(x)` em posicao de tail emite `return_call` (exige
-  `preserve_frame_pointers=true` em x86-64)
-- **First-class function pointers** (#97 fase 1): `Expr::Ident`
-  resolvendo a user fn materializa `func_addr` como i64; call via
-  ident local/param faz `call_indirect` com signature provisoria
-  Tail
-- **Jump table switch**: quando todos os non-default cases sao
-  literais inteiros, usa `cranelift_frontend::Switch` (backend
-  decide `br_table` vs binary search)
-- **Imm forms**: `x + N` / `x & MASK` / `x << K` emitem
-  `iadd_imm` / `band_imm` / `ishl_imm` sem iconst intermediario
-- **MemFlags::trusted** em loads/stores de globals e RNG state
-- **f64 modulo** via libc `fmod` (antes truncava via i64 perdendo
-  a parte fracionaria)
-- **Constantes como propriedades** (`math.PI` sem parens) via
-  `MemberKind::Constant` + `emit_constant_load`
-- **Function class (#359)**: trampolim `invoke_n` despacha por
-  aridade ate 8 via transmute pra `extern "C" fn(i64...) -> i64`.
-  Reify de user fn ident em handle Function so' em member access
-  (chamadas diretas continuam usando `call_indirect` rapido).
-- **expand_async_functions (#437)**: pass simplificado pos-refator
-  emite `f = (args) => promise.create(__async_inner_f, args)` em
-  vez do wrapper sintetico antigo (~110 LOC a menos por async fn).
+## Optimization backlog
 
-## Otimizacoes pendentes / backlog
+- **#90** block params / mutable closures
+- **#96**, **#97 phases 2/3** — function pointers full, closures
+- **#92** autovec — closed as infeasible (Cranelift has no loop vectorizer)
 
-Ver issues abertas #90, #96, #97 (fases 2/3). #92 autovec foi
-fechada como inviavel sem loop vectorizer proprio (Cranelift nao
-tem um); Bun ganha em Monte Carlo >1B iter por autovec do V8.
-
-## Layout de Artefatos do Usuario
-
-Alvo da Fase 1 do roadmap (em progresso):
+## User artifact layout (Phase 1 target, in progress)
 
 ```
 <project>/
   src/main.ts
-  package.json
-  tsconfig.json
 
   node_modules/.rts/
     objs/
-      runtime/        — objects completos do builtin (todos os modulos)
-      compile/        — objects AOT com slicing (apenas em rts compile)
-    modules/          — modulos resolvidos e cacheados (com metadata .ometa)
+      runtime/   — full builtin objects
+      compile/   — AOT usage-sliced objects (rts compile only)
+    modules/     — resolved + cached modules (.ometa)
 
-  release/            — apenas em rts compile
-    <project_name>    — .exe / .dll / .so / .node conforme target
+  release/       — rts compile only
+    <name>       — .exe / .dll / .so / .node
 ```
 
-## Docs e especificacoes
+## Docs and specs
 
-A pasta `docs/specs/` contem especificacoes de features, decisoes
-de design e notas tecnicas. Consultar o indice em
-`docs/specs/INDEX.md`. Direcao de alto nivel fica em
-`RTS_REFACTOR.md` na raiz (plano canonico do refator em workspace de
-crates).
-
-Specs ativos relevantes:
-- `docs/specs/namespace-creation-guide.md` — processo atual baseado
-  em `crates/rts-abi/`
-- `docs/specs/silent-parallelism.md` — pipeline dos 3 passes
-- `docs/specs/async-promise-function.md` — sistema async/Promise/
-  Function unificado (#359 + #437)
+- `docs/specs/INDEX.md` — spec index
+- `docs/specs/namespace-creation-guide.md` — namespace creation process
+- `docs/specs/silent-parallelism.md` — 3-pass silent parallelism pipeline
+- `docs/specs/async-promise-function.md` — async/Promise/Function unified system
+- `RTS_REFACTOR.md` — current refactor roadmap

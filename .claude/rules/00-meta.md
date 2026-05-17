@@ -1,141 +1,88 @@
-# Regras meta — leitura obrigatoria
+# Meta rules — read first
 
-Este arquivo eh o primeiro a ser lido. Define como tratar o resto do
-sistema de regras. Apos ler este, leia os demais em ordem (`01-` ate
-`05-`) — cada um eh vinculante na mesma medida.
+Read this file first. After this, read 01 through 05 in order — all are equally binding.
 
-## REGRA #0 — META-REGRA OBRIGATORIA E ABSOLUTA
+## RULE #0 — ABSOLUTE META-RULE
 
-**Antes de iniciar QUALQUER tarefa, voce DEVE ler todos os arquivos
-em `.claude/rules/` por inteiro e seguir TODAS as regras que eles
-definem, sem excecao, sem omissao, sem "escolher as importantes".
-Cada regra eh vinculante.**
+**Before any task, read all files in `.claude/rules/` in numeric order and follow every rule. No exceptions.**
 
-### Como aplicar
+### How to apply
 
-1. Na primeira mensagem de cada sessao (e sempre que qualquer arquivo
-   em `.claude/rules/` for modificado), leia os arquivos em ordem
-   crescente do prefixo numerico antes de tocar em codigo.
-2. Cada secao marcada `## REGRA OBRIGATORIA:` eh vinculante mesmo
-   quando o contexto da tarefa parece nao exigir.
-3. Cada secao `## Convencoes`, `## Regras`, `## ABI ...`,
-   `## Estrutura ...` define convencoes que devem ser respeitadas em
-   qualquer mudanca de codigo.
-4. Se uma regra entrar em conflito com uma instrucao do usuario, peca
-   confirmacao antes de violar a regra. Nao decida sozinho.
-5. Se uma regra estiver desatualizada (o codigo nao bate mais com o
-   que esta escrito), atualize o arquivo correspondente no mesmo PR —
-   nunca deixe regra mentirosa em vigor.
+1. At session start (or when any rule file changes), read files in order before touching code.
+2. Sections marked `## MANDATORY RULE:` are binding even when the task context seems unrelated.
+3. If a rule conflicts with a user instruction, ask for confirmation — do not decide alone.
+4. If a rule is stale (code no longer matches), update the file in the same PR — never leave a lying rule in place.
 
-### Mapa de leitura
+### Reading map
 
-Ler estes arquivos em ordem (caminho relativo a raiz do repo):
-
-| Arquivo | Conteudo |
+| File | Contents |
 |---|---|
-| `.claude/rules/00-meta.md` | Este arquivo — meta + RTK + local-rules + zero regressao |
-| `.claude/rules/01-architecture.md` | Projeto + Arquitetura + ABI + Namespaces |
-| `.claude/rules/02-runtime.md` | HandleTable + tokio + GC + State |
-| `.claude/rules/03-features.md` | Silent parallelism + async/Promise/Function + capacidades |
-| `.claude/rules/04-workflow.md` | Convencoes + progress bar + issues + testes + benchmarks |
-| `.claude/rules/05-codegen-notes.md` | Otimizacoes + backlog + layout artefatos |
+| `.claude/rules/00-meta.md` | This file — meta + RTK + local-rules + zero regression |
+| `.claude/rules/01-architecture.md` | Project + architecture + ABI + namespaces |
+| `.claude/rules/02-runtime.md` | HandleTable + tokio + GC + state |
+| `.claude/rules/03-features.md` | Silent parallelism + async/Promise/Function + language features |
+| `.claude/rules/04-workflow.md` | Conventions + testing + debug + benchmarks |
+| `.claude/rules/05-codegen-notes.md` | Codegen optimizations + backlog + artifact layout |
 
-### Regras meta-vinculantes (lista canonica)
+### Binding meta-rules (canonical list)
 
-- **REGRA #0** (esta) — ler todos os arquivos em ordem
-- **REGRA OBRIGATORIA: USO DO RTK** (abaixo)
-- **REQUISITO OBRIGATORIO: local-rules.md** (abaixo)
-- **REGRA OBRIGATORIA: ZERO REGRESSAO ANTES DE MERGE** (abaixo)
+- **RULE #0** (this) — read all files in order
+- **MANDATORY RULE: RTK** (below)
+- **MANDATORY REQUIREMENT: local-rules.md** (below)
+- **MANDATORY RULE: ZERO REGRESSION BEFORE MERGE** (below)
 
-Adicionar/remover regras meta exige atualizar esta lista no mesmo
-commit.
+Adding/removing meta-rules requires updating this list in the same commit.
 
-## REGRA OBRIGATORIA: USO DO RTK PARA COMANDOS ESPECIFICOS
+## MANDATORY RULE: RTK FOR SPECIFIC COMMANDS
 
-### Comandos que DEVEM usar `.github/rtk.exe <execution>`:
+Shell commands must use `.github/rtk.exe <cmd>`:
 
-| Comando | Substituicao Obrigatoria |
-|---------|-------------------------|
-| `cat`   | `.github/rtk.exe cat`    |
-| `head`  | `.github/rtk.exe head`   |
-| `tail`  | `.github/rtk.exe tail`   |
-| `grep`  | `.github/rtk.exe grep`   |
-| `find`  | `.github/rtk.exe find`   |
+| Command | Replacement |
+|---------|-------------|
+| `cat`   | `.github/rtk.exe cat` |
+| `head`  | `.github/rtk.exe head` |
+| `tail`  | `.github/rtk.exe tail` |
+| `grep`  | `.github/rtk.exe grep` |
+| `find`  | `.github/rtk.exe find` |
 
-Nao use os comandos nativos diretamente (ex: `cat file.txt` → use
-`.github/rtk.exe cat file.txt`).
+**Exception:** Claude Code native tools (Read, Grep, Glob) do not go through the hook and are not rewritten.
 
-### Excecoes e Observacoes
+## MANDATORY REQUIREMENT: local-rules.md
 
-- **Ferramentas nativas do Claude Code** (Read, Grep, Glob) NAO
-  passam pelo hook e NAO sao reescritas automaticamente.
-- Para obter a saida compacta do RTK nesses fluxos de trabalho, use
-  comandos shell com RTK ou chame diretamente:
-  - `.github/rtk.exe read` (em vez de Read tool)
-  - `.github/rtk.exe grep` (em vez de Grep tool)
-  - `.github/rtk.exe find` (em vez de Glob tool)
+Before any task, check if `local-rules.md` exists at repo root.
 
-## REQUISITO OBRIGATORIO: local-rules.md
+**If it exists, reading is mandatory** — not optional, do not skip, do not assume content, do not proceed without reading. If it does not exist, proceed normally.
 
-Antes de iniciar qualquer tarefa, voce **DEVE** verificar se existe
-um arquivo `local-rules.md` na raiz do projeto.
+Its content takes priority over generic preferences. The file is personal (gitignored).
 
-**Se existir, ler eh obrigatorio** — nao eh opcional, nao pular, nao
-assumir conteudo, nao prosseguir sem ler. Se nao existir, prossiga
-normalmente.
+## MANDATORY RULE: ZERO REGRESSION BEFORE MERGE
 
-Quando existir, trate seu conteudo como regras adicionais definidas
-pelo desenvolvedor que esta trabalhando nesta copia local. Essas
-regras tem prioridade sobre preferencias genericas e devem ser
-respeitadas durante toda a sessao.
+**Every PR — no exceptions — may only be merged after all tests in the current suite pass, together with new tests for the feature/fix.**
 
-O arquivo `local-rules.md` eh pessoal de cada desenvolvedor e **nao
-deve ser versionado** (ja esta no `.gitignore`).
-
-## REGRA OBRIGATORIA: ZERO REGRESSAO ANTES DE MERGE
-
-**Toda PR — sem excecao — so pode ser merged depois de validar que
-TODOS os testes da suite atual ainda passam, junto com os testes
-novos da feature/fix.**
-
-Suite minima a rodar antes de aprovar merge:
+### Pre-merge validation (run with release build)
 
 ```bash
-cargo build --release             # build limpo (zero warnings de erro)
-cargo test --release --lib        # 100% dos testes unit + integration verdes
+cargo build --release
+cargo test --release --lib
+target/release/rts.exe test   # if PR touches runtime/codegen/GC
 ```
 
-Se o PR mexe em codigo de runtime/codegen/GC, tambem:
+### Daily development (use `cargo run --`)
 
-```bash
-target/release/rts.exe test       # suite TS via rts:test
+During development, use `cargo run --` — no need to build release until pre-merge:
+
+```powershell
+cargo run -- run file.ts
+cargo run -- test tests/foo.test.ts
+cargo run -- ir file.ts
 ```
 
-### Regras praticas
+`cargo run` always recompiles stale crates before running. Debug binary is ~10× slower than release but compiles ~3× faster. Use release build only for benchmarks and final pre-merge validation.
 
-- **Build quebrado bloqueia merge.** Mesmo que "so warning".
-  Investigar antes.
-- **1 teste falhando bloqueia merge.** Nao importa se "nao tem
-  relacao com o PR". Falha eh falha.
-- **Nao ha excecao de "consertar depois".** Se a feature exige
-  refator que quebra teste, refatore + corrija o teste **no mesmo
-  PR**, com justificativa explicita no commit.
-- **Fixtures de codegen (`tests/fixtures/*.ts/.out`) sao parte da
-  suite.** Se mudou comportamento esperado, atualizar `.out` e
-  justificar.
-- **PRs grandes que tocam varias areas devem rodar a suite
-  incrementalmente** durante o desenvolvimento, nao so no fim. Se
-  quebrou no meio, parar e corrigir antes de avancar.
+### Practical rules
 
-### Por que essa regra existe
-
-Em projeto com 2 devs + IA acelerando velocidade, tentacao de
-"mergear e arrumar depois" mata o projeto em 30 dias. Cada regressao
-silenciosa acumula ate a suite virar mentira (testes verdes mas
-codigo quebrado em casos nao cobertos). Manter zero regressao eh o
-que separa projeto que cresce em qualidade do que apodrece em
-features.
-
-Disciplina aqui eh inegociavel. Se IA propoe solucao que quebra
-suite, IA esta errada — independente de quao convincente o
-argumento. Forcar outra abordagem.
+- **Broken build blocks merge.** Even "just a warning". Investigate first.
+- **1 failing test blocks merge.** Does not matter if "unrelated to the PR". Failure is failure.
+- **No "fix later" exceptions.** If the feature requires a refactor that breaks tests, fix both in the same PR with an explicit justification in the commit.
+- **Codegen fixtures (`tests/fixtures/*.ts/.out`) are part of the suite.** If expected behavior changed, update `.out` and justify.
+- **Large PRs touching multiple areas must run the suite incrementally**, not just at the end.
