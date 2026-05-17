@@ -1,6 +1,8 @@
 //! Vec<i64> — lista ordenada de valores i64.
 
-use super::super::gc::handles::{Entry, alloc_entry, free_handle, with_entry, with_entry_mut};
+use super::super::gc::handles::{
+    Entry, alloc_entry, rc_dec_handle, rc_inc_handle, with_entry, with_entry_mut,
+};
 
 fn with_vec<F, R>(handle: u64, default: R, f: F) -> R
 where
@@ -29,7 +31,8 @@ pub extern "C" fn __RTS_FN_NS_COLLECTIONS_VEC_NEW() -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __RTS_FN_NS_COLLECTIONS_VEC_FREE(handle: u64) {
-    free_handle(handle);
+    // rc_dec_handle: quando rc→0, release_handle faz cascade rc_dec nos filhos.
+    rc_dec_handle(handle);
 }
 
 #[unsafe(no_mangle)]
@@ -51,6 +54,8 @@ pub extern "C" fn __RTS_FN_NS_COLLECTIONS_VEC_PUSH(handle: u64, value: i64) {
             return true;
         }
         v.push(value);
+        // rc_inc: vec agora detém uma ref ao valor (se for handle).
+        rc_inc_handle(value as u64);
         false
     });
     if limit_hit {
@@ -218,16 +223,31 @@ pub extern "C" fn __RTS_FN_NS_COLLECTIONS_VEC_SET(handle: u64, index: i64, value
     if index < 0 {
         return;
     }
-    with_vec_mut(handle, (), |v| {
+    let old = with_vec_mut(handle, None::<i64>, |v| {
         if let Some(slot) = v.get_mut(index as usize) {
+            let old = *slot;
             *slot = value;
+            rc_inc_handle(value as u64);
+            Some(old)
+        } else {
+            None
         }
     });
+    if let Some(old_val) = old {
+        rc_dec_handle(old_val as u64);
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __RTS_FN_NS_COLLECTIONS_VEC_CLEAR(handle: u64) {
-    with_vec_mut(handle, (), |v| v.clear());
+    let elems: Vec<i64> = with_vec_mut(handle, Vec::new(), |v| {
+        let snapshot: Vec<i64> = v.iter().copied().collect();
+        v.clear();
+        snapshot
+    });
+    for v in elems {
+        rc_dec_handle(v as u64);
+    }
 }
 
 /// Junta os elementos do Vec interpretando cada i64 como:

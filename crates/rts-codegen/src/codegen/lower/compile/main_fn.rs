@@ -131,34 +131,7 @@ pub(crate) fn compile_main(
         eprintln!("--- __RTS_MAIN [{}] IR ---\n{}", loc, runtime_ctx.func.display());
     }
 
-    {
-        use cranelift_codegen::control::ControlPlane;
-        let mut ctrl = ControlPlane::default();
-        let gc_debug = std::env::var("RTS_GC_DEBUG").is_ok();
-        match runtime_ctx.compile(module.isa(), &mut ctrl) {
-            Ok(compiled) => {
-                let raw_maps = compiled.buffer.user_stack_maps();
-                if gc_debug {
-                    eprintln!("[gc] fn `__RTS_MAIN` — {} raw stack map entries", raw_maps.len());
-                }
-                let maps: Vec<(u32, Vec<u32>)> = raw_maps
-                    .iter()
-                    .filter_map(|(ret_offset, _, map)| {
-                        let offsets: Vec<u32> = map.entries().map(|(_, sp_off)| sp_off).collect();
-                        if offsets.is_empty() { None } else { Some((*ret_offset, offsets)) }
-                    })
-                    .collect();
-                if !maps.is_empty() {
-                    crate::namespaces::gc::stack_map_registry::push_pending(runtime_main_id.as_u32(), maps);
-                }
-            }
-            Err(e) => {
-                if gc_debug {
-                    eprintln!("[gc] fn `__RTS_MAIN` — pre-compile failed: {}", e.inner);
-                }
-            }
-        }
-    }
+    // GC RC-based (Fase 2 #1007): stack map pre-compile removido.
 
     module
         .define_function(runtime_main_id, &mut runtime_ctx)

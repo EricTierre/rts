@@ -8,7 +8,9 @@
 
 use indexmap::IndexMap;
 
-use super::super::gc::handles::{Entry, alloc_entry, free_handle, with_entry, with_entry_mut};
+use super::super::gc::handles::{
+    Entry, alloc_entry, rc_dec_handle, rc_inc_handle, with_entry, with_entry_mut,
+};
 
 /// Reconhece "array index" no sentido do ECMA-262: string que representa
 /// um u32 canônico (sem leading zeros exceto "0"; máximo 2^32 - 2).
@@ -80,7 +82,8 @@ pub extern "C" fn __RTS_FN_NS_COLLECTIONS_MAP_NEW() -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __RTS_FN_NS_COLLECTIONS_MAP_FREE(handle: u64) {
-    free_handle(handle);
+    // rc_dec_handle: quando rc→0, release_handle faz cascade rc_dec nos filhos.
+    rc_dec_handle(handle);
 }
 
 #[unsafe(no_mangle)]
@@ -564,12 +567,19 @@ pub extern "C" fn __RTS_FN_NS_COLLECTIONS_MAP_SET(
     }
     let key_owned = key.to_string();
     let sealed = is_map_sealed(handle);
-    with_map_mut(handle, (), |m| {
+    let old_value = with_map_mut(handle, None::<i64>, |m| {
         if sealed && !m.contains_key(&key_owned) {
-            return;
+            return None;
         }
-        m.insert(key_owned, value);
+        let old = m.insert(key_owned, value);
+        // rc_inc novo valor (container agora detém uma ref).
+        rc_inc_handle(value as u64);
+        old
     });
+    // rc_dec valor antigo se havia um (container soltou a ref).
+    if let Some(old) = old_value {
+        rc_dec_handle(old as u64);
+    }
 }
 
 /// Remove a chave. Retorna 1 se removida, 0 se ausente.
@@ -590,12 +600,25 @@ pub extern "C" fn __RTS_FN_NS_COLLECTIONS_MAP_DELETE(
     if is_map_sealed(handle) {
         return 0;
     }
-    with_map_mut(handle, 0, |m| if m.shift_remove(key).is_some() { 1 } else { 0 })
+    let removed = with_map_mut(handle, None::<i64>, |m| m.shift_remove(key));
+    if let Some(v) = removed {
+        rc_dec_handle(v as u64);
+        1
+    } else {
+        0
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __RTS_FN_NS_COLLECTIONS_MAP_CLEAR(handle: u64) {
-    with_map_mut(handle, (), |m| m.clear());
+    let values: Vec<i64> = with_map_mut(handle, Vec::new(), |m| {
+        let v: Vec<i64> = m.values().copied().collect();
+        m.clear();
+        v
+    });
+    for v in values {
+        rc_dec_handle(v as u64);
+    }
 }
 
 /// `delete obj.prop` — recebe key como handle de string.

@@ -382,41 +382,10 @@ pub(crate) fn compile_user_fn(
         eprintln!("--- {} [{}] IR ---\n{}", fn_decl.name, loc, ctx.func.display());
     }
 
-    // Pre-compile to capture GC stack maps BEFORE define_function clears the context.
-    // JITModule::define_function_with_control_plane calls ctx.clear() internally, so
-    // ctx.compiled_code() is always None after define_function. We compile once here
-    // just to read the stack maps, then define_function recompiles (double compilation).
-    {
-        use cranelift_codegen::control::ControlPlane;
-        let mut ctrl = ControlPlane::default();
-        let gc_debug = std::env::var("RTS_GC_DEBUG").is_ok();
-        match ctx.compile(module.isa(), &mut ctrl) {
-            Ok(compiled) => {
-                let raw_maps = compiled.buffer.user_stack_maps();
-                if gc_debug {
-                    eprintln!("[gc] fn `{}` — {} raw stack map entries", fn_decl.name, raw_maps.len());
-                }
-                let maps: Vec<(u32, Vec<u32>)> = raw_maps
-                    .iter()
-                    .filter_map(|(ret_offset, _, map)| {
-                        let offsets: Vec<u32> = map.entries().map(|(_, sp_off)| sp_off).collect();
-                        if gc_debug {
-                            eprintln!("[gc]   safepoint offset={ret_offset} offsets={offsets:?}");
-                        }
-                        if offsets.is_empty() { None } else { Some((*ret_offset, offsets)) }
-                    })
-                    .collect();
-                if !maps.is_empty() {
-                    crate::namespaces::gc::stack_map_registry::push_pending(info.id.as_u32(), maps);
-                }
-            }
-            Err(e) => {
-                if gc_debug {
-                    eprintln!("[gc] fn `{}` — pre-compile failed: {}", fn_decl.name, e.inner);
-                }
-            }
-        }
-    }
+    // GC RC-based (Fase 2 #1007): stack map pre-compile removido.
+    // O collector Paz et al. 2007 não usa stack maps — opera sobre
+    // possible_roots populado por rc_dec_handle. Double-compilation
+    // (~30% overhead) eliminado.
 
     module
         .define_function(info.id, &mut ctx)

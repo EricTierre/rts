@@ -23,11 +23,11 @@ use crate::parser::ast::Program;
 /// plus the FuncId for `__RTS_MAIN`. Caller invokes
 /// `module.get_finalized_function(id)` to obtain the pointer to execute.
 pub fn compile_program_to_jit(program: &mut Program) -> Result<(JITModule, Vec<String>)> {
-    // Install the periodic GC hook so alloc_entry can trigger finish_cycle()
-    // without a circular dependency between handles and collector.
-    crate::namespaces::gc::handles::install_gc_hook(
-        crate::namespaces::gc::collector::finish_cycle,
-    );
+    // Instala hook de GC periódico: a cada GC_TICK_INTERVAL alocações,
+    // roda o cycle collector Bacon-Rajan (drena o purple set).
+    crate::namespaces::gc::handles::install_gc_hook(|| {
+        crate::namespaces::gc::collector::collect_cycles();
+    });
 
     let mut module = build_jit_module()?;
     let mut extern_cache = HashMap::new();
@@ -39,49 +39,10 @@ pub fn compile_program_to_jit(program: &mut Program) -> Result<(JITModule, Vec<S
         .finalize_definitions()
         .map_err(|e| anyhow!("JIT finalise failed: {e}"))?;
 
-    // Resolve pending GC stack map entries to absolute return PCs.
-    // During define_function each function's stack maps were stored as
-    // (func_id_raw, [(ret_pc_offset, [sp_offsets])]). Now that
-    // finalize_definitions() has fixed up all code addresses, we can
-    // translate offsets to absolute pointers.
-    {
-        use crate::namespaces::gc::stack_map_registry;
-        use cranelift_module::FuncId;
-
-        let pending = stack_map_registry::drain_pending();
-        let mut total_safepoints = 0usize;
-        for entry in pending {
-            let func_id = FuncId::from_u32(entry.func_id_raw);
-            let base = module.get_finalized_function(func_id) as usize;
-            for (ret_offset, sp_offsets) in entry.maps {
-                let return_pc = base + ret_offset as usize;
-                total_safepoints += 1;
-                stack_map_registry::register(return_pc, sp_offsets);
-            }
-        }
-        if std::env::var("RTS_GC_DEBUG").is_ok() {
-            eprintln!("[gc] registered {total_safepoints} safepoints in JIT stack map registry");
-        }
-    }
-
-    // Resolve DataIds das globals com Handle pra enderecos reais
-    // (issue #407, epic #419). Sem isso o sweep coleta handles vivos
-    // armazenados em globals top-level.
-    {
-        use crate::namespaces::gc::global_roots;
-        use cranelift_module::DataId;
-        let pending = global_roots::drain_pending_data_ids();
-        let mut total = 0usize;
-        for raw_id in pending {
-            let data_id = DataId::from_u32(raw_id);
-            let (ptr, _size) = module.get_finalized_data(data_id);
-            global_roots::add(ptr as usize);
-            total += 1;
-        }
-        if std::env::var("RTS_GC_DEBUG").is_ok() {
-            eprintln!("[gc] registered {total} global roots (handle-typed top-level vars)");
-        }
-    }
+    // GC RC-based (Paz et al. 2007): stack map registry e global_roots não são
+    // mais usados — o collector opera sobre possible_roots (handles com rc>0
+    // após rc_dec) em vez de varrer a stack. Os blocos de resolução de
+    // stack_map_registry e global_roots foram removidos na Fase 2 do #1007.
 
     Ok((module, warnings))
 }
@@ -249,10 +210,14 @@ fn runtime_symbol_table() -> Vec<(&'static str, *const u8)> {
         __RTS_FN_NS_GC_INSTANCE_STORE_F64
     );
 
-    // ── gc collector (mark+sweep manual) ──────────────────────────────
+    // ── gc collector (Paz et al. 2007 RC + cycle detection) ───────────
     use crate::namespaces::gc::collector::*;
     add_fn!("__RTS_FN_NS_GC_COLLECT", __RTS_FN_NS_GC_COLLECT);
     add_fn!("__RTS_FN_NS_GC_COLLECT_VEC", __RTS_FN_NS_GC_COLLECT_VEC);
+    add_fn!("__RTS_FN_NS_GC_COLLECT_DEBT", __RTS_FN_NS_GC_COLLECT_DEBT);
+    add_fn!("__RTS_FN_NS_GC_COLLECT_CYCLES", __RTS_FN_NS_GC_COLLECT_CYCLES);
+    add_fn!("__RTS_FN_NS_GC_RC_INC", __RTS_FN_NS_GC_RC_INC);
+    add_fn!("__RTS_FN_NS_GC_RC_DEC", __RTS_FN_NS_GC_RC_DEC);
     add_fn!("__RTS_FN_NS_GC_LIVE_COUNT", __RTS_FN_NS_GC_LIVE_COUNT);
 
     // ── namespaces::io ────────────────────────────────────────────────

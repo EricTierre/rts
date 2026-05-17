@@ -11,11 +11,65 @@
 //! Encoding the shard index in the low 5 bits of the slot field means
 //! `shard_for_handle` is O(1) and allocation round-robin always routes
 //! correctly: shard N only ever emits handles whose low bits equal N.
+//!
+//! ## Cycle Detection — Paz et al. 2007 (Sliding Views)
+//!
+//! Cada slot tem `buf_epoch: AtomicU32` em vez de uma cor Purple separada:
+//! - 0 = não está no buffer de candidatos
+//! - N = foi adicionado ao buffer no epoch N
+//!
+//! O epoch global `CURRENT_EPOCH` avança a cada ciclo de coleta.
+//! `collect_cycles` processa apenas objetos com `buf_epoch ≤ snapshot_epoch`
+//! (sliding view), garantindo progresso sem starvation. O coalescing em
+//! `rc_dec_handle` é O(1): verifica `buf_epoch == 0` antes de enfileirar.
 
 use std::cell::Cell;
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+
+/// Epoch global monotônico — avançado a cada ciclo de coleta.
+/// Paz et al. 2007: objetos buffered antes do epoch N são processados
+/// no ciclo N, garantindo progresso (sem starvation).
+pub static CURRENT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Avança o epoch global e retorna o snapshot_epoch (epoch anterior).
+/// Chamado no início de `collect_cycles` para definir a sliding view.
+pub fn advance_epoch() -> u64 {
+    CURRENT_EPOCH.fetch_add(1, Ordering::SeqCst)
+}
+
+/// Lê o buf_epoch de um handle (0 = não buffered).
+pub fn slot_buf_epoch(handle: u64) -> u32 {
+    if handle == 0 {
+        return 0;
+    }
+    let guard = shard_for_handle(handle)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some((expected_gen, _, slot_idx)) = decode(handle) else { return 0 };
+    let Some(slot) = guard.slots.get(slot_idx as usize) else { return 0 };
+    if slot.generation != expected_gen || matches!(slot.entry, Entry::Free) {
+        return 0;
+    }
+    slot.buf_epoch.load(Ordering::Relaxed)
+}
+
+/// Limpa o buf_epoch de um handle (0 = não buffered).
+pub fn clear_slot_buf_epoch(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    let guard = shard_for_handle(handle)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some((expected_gen, _, slot_idx)) = decode(handle) else { return };
+    let Some(slot) = guard.slots.get(slot_idx as usize) else { return };
+    if slot.generation != expected_gen || matches!(slot.entry, Entry::Free) {
+        return;
+    }
+    slot.buf_epoch.store(0, Ordering::Relaxed);
+}
 
 // Layout do handle (gen/slot/shard) e' compartilhado com `ui::store` via
 // `crate::abi::handles` (#283). Mudancas aqui invalidam handles existentes.
@@ -365,38 +419,39 @@ pub struct Instance {
 #[derive(Debug)]
 struct Slot {
     generation: u16,
-    /// Legacy mark+sweep bit. Mantido durante transição para RC.
-    marked: bool,
     /// Contagem de referências fortes. 1 = só a HandleTable segura o slot.
     /// 0 nunca ocorre em slot vivo — free é imediato ao chegar em 0.
     strong: AtomicU32,
-    /// Bacon-Rajan color (Color::Black por padrão).
+    /// Paz et al. 2007: epoch em que o slot entrou no buffer de candidatos.
+    /// 0 = não está no buffer; N = enfileirado no epoch N.
+    /// Coalescing: rc_dec_handle verifica buf_epoch == 0 antes de enfileirar,
+    /// evitando duplicatas em O(1) sem dedup no collect_cycles.
+    buf_epoch: AtomicU32,
+    /// Color para as 3 fases do collector (Black/Gray/White).
     color: AtomicU8,
     entry: Entry,
 }
 
-/// Bacon-Rajan colors para detecção de ciclos.
+/// Colors para detecção de ciclos (Paz et al. 2007).
 ///
+/// Purple foi removido — substituído por `buf_epoch != 0` no `Slot`.
 /// Transições:
-/// - `Black`  → objeto confirmado vivo (rc_inc restaura de Purple).
-/// - `Purple` → candidato a ciclo (rc_dec sem zerar o count).
-/// - `Gray`   → visitado durante mark_gray do cycle collector.
-/// - `White`  → não alcançável após scan; liberado em collect_white.
+/// - `Black` → objeto confirmado vivo (rc_inc limpa buf_epoch).
+/// - `Gray`  → visitado durante mark_gray do cycle collector.
+/// - `White` → não alcançável após scan; liberado em collect_white.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Color {
-    Black  = 0,
-    Purple = 1,
-    Gray   = 2,
-    White  = 3,
+    Black = 0,
+    Gray  = 1,
+    White = 2,
 }
 
 impl Color {
     pub fn from_u8(v: u8) -> Self {
         match v {
-            1 => Color::Purple,
-            2 => Color::Gray,
-            3 => Color::White,
+            1 => Color::Gray,
+            2 => Color::White,
             _ => Color::Black,
         }
     }
@@ -454,6 +509,7 @@ impl HandleTable {
             let slot = &mut self.slots[table_slot as usize];
             slot.generation = slot.generation.wrapping_add(1);
             slot.strong.store(1, Ordering::Relaxed);
+            slot.buf_epoch.store(0, Ordering::Relaxed);
             slot.color.store(Color::Black as u8, Ordering::Relaxed);
             slot.entry = entry;
             return encode(slot.generation, shard_idx, table_slot);
@@ -461,8 +517,8 @@ impl HandleTable {
         let table_slot = self.slots.len() as u32;
         self.slots.push(Slot {
             generation: 1,
-            marked: false,
             strong: AtomicU32::new(1),
+            buf_epoch: AtomicU32::new(0),
             color: AtomicU8::new(Color::Black as u8),
             entry,
         });
@@ -542,105 +598,6 @@ impl HandleTable {
         self.slots.iter().filter(|s| !matches!(s.entry, Entry::Free)).count()
     }
 
-    /// Mark a handle as reachable (GC root). No-op for invalid/freed handles.
-    /// Returns Vec<u64> com handles filhos para o caller propagar marca
-    /// transitivamente. Cobre:
-    /// - Function.prototype_handle (#264) + bound_this + bound_args
-    /// - Map.values() (#398) — slot eh i64 raw OU handle dependendo do uso
-    /// - Vec.elements (#398) — idem
-    /// - Proxy { target, handler } (#218)
-    /// Slots i64 raw em Map/Vec sao incluidos no worklist; mark_handle
-    /// global filtra os que decodificam pra slot valido (handles reais).
-    pub fn mark(&mut self, handle: u64) -> Vec<u64> {
-        let mut children: Vec<u64> = Vec::new();
-        let Some((expected_gen, _, table_slot)) = decode(handle) else { return children };
-        let Some(slot) = self.slots.get_mut(table_slot as usize) else { return children };
-        if slot.generation == expected_gen && !matches!(slot.entry, Entry::Free) {
-            if super::debug::is_enabled()
-                && matches!(slot.entry, Entry::TcpListener(_) | Entry::TcpStream(_))
-            {
-                eprintln!("[gc] MARK handle={handle:#x} slot={table_slot} kind=Tcp*");
-            }
-            slot.marked = true;
-            match &slot.entry {
-                // (#264) Function: prototype + bound_this + bound_args.
-                Entry::Function(d) => {
-                    if d.prototype_handle != 0 {
-                        children.push(d.prototype_handle);
-                    }
-                    if d.has_bound_this && d.bound_this != 0 {
-                        children.push(d.bound_this as u64);
-                    }
-                    for v in &d.bound_args {
-                        if *v != 0 {
-                            children.push(*v as u64);
-                        }
-                    }
-                }
-                // (#398) Map values podem ser handles (string/map/vec/etc).
-                Entry::Map(m) => {
-                    for v in m.values() {
-                        if *v != 0 {
-                            children.push(*v as u64);
-                        }
-                    }
-                }
-                // (#398) Vec elements idem.
-                Entry::Vec(v) => {
-                    for h in v.iter() {
-                        if *h != 0 {
-                            children.push(*h as u64);
-                        }
-                    }
-                }
-                // (#218) Proxy: target + handler vivos enquanto proxy
-                // estiver vivo.
-                Entry::Proxy { target, handler } => {
-                    if *target != 0 {
-                        children.push(*target);
-                    }
-                    if *handler != 0 {
-                        children.push(*handler);
-                    }
-                }
-                _ => {}
-            }
-        }
-        children
-    }
-
-    /// Sweep: free all unmarked live entries, then reset all mark bits.
-    /// Returns number of handles freed.
-    pub fn sweep_unmarked(&mut self) -> usize {
-        let mut freed = 0;
-        for (idx, slot) in self.slots.iter_mut().enumerate() {
-            if matches!(slot.entry, Entry::Free) {
-                continue;
-            }
-            if !slot.marked {
-                if super::debug::is_enabled() {
-                    let kind = match &slot.entry {
-                        Entry::String(_) => "String",
-                        Entry::Buffer(_) => "Buffer",
-                        Entry::TcpListener(_) => "TcpListener",
-                        Entry::TcpStream(_) => "TcpStream",
-                        Entry::Map(_) => "Map",
-                        Entry::Vec(_) => "Vec",
-                        _ => "Other",
-                    };
-                    eprintln!("[gc] SWEEP slot={idx} kind={kind}");
-                }
-                cleanup_entry(&mut slot.entry);
-                slot.entry = Entry::Free;
-                self.free_list.push(idx as u32);
-                LIVE_HANDLES.fetch_sub(1, Ordering::Relaxed);
-                freed += 1;
-            } else {
-                slot.marked = false;
-            }
-        }
-        freed
-    }
 }
 
 /// Encodes generation + shard_idx + per-shard table_slot into a u64 handle.
@@ -736,52 +693,36 @@ pub fn alloc_entry(entry: Entry) -> u64 {
         .alloc_in_shard(entry, shard_idx)
 }
 
-/// Mark a handle as reachable in the current GC cycle.
-/// Propaga marca transitivamente para handles internos:
-/// - Function.prototype_handle/bound_this/bound_args (#264)
-/// - Map values, Vec elements (#398)
-/// - Proxy.target / Proxy.handler (#218)
-pub fn mark_handle(handle: u64) {
-    let mut worklist = vec![handle];
-    let mut steps = 0u32;
-    while let Some(h) = worklist.pop() {
-        if h == 0 {
-            continue;
-        }
-        // Guard contra ciclos pathologicos (limite generoso).
-        steps += 1;
-        if steps > 1_000_000 {
-            break;
-        }
-        let children = shard_for_handle(h)
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .mark(h);
-        for child in children {
-            worklist.push(child);
-        }
-    }
-}
-
-/// Sweep all shards: free unmarked entries and reset mark bits.
-/// Returns total number of handles freed across all shards.
-pub fn sweep_all_shards() -> usize {
-    let mut total = 0;
-    for shard in shards() {
-        total += shard
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .sweep_unmarked();
-    }
-    total
-}
-
 /// Frees a handle. Returns false if the handle is invalid or already freed.
+///
+/// Faz apenas OS cleanup (TcpStream shutdown, etc.) e marca slot como Free.
+/// NÃO faz cascade rc_dec nos filhos — isso é responsabilidade de `release_handle`.
+/// O cycle collector (collect_white) chama `free_handle` diretamente para evitar
+/// double-decrement nos filhos que já foram processados por mark_gray.
 pub fn free_handle(handle: u64) -> bool {
     shard_for_handle(handle)
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .free(handle)
+}
+
+/// Libera um handle e propaga rc_dec para todos os filhos GC (cascade).
+///
+/// Chamado quando rc→0 via `rc_dec_handle` (caminho não-ciclo).
+/// Garante que containers (Map, Vec, etc.) liberem as refs dos seus elementos,
+/// permitindo que ciclos sejam detectados pelo collector.
+///
+/// Não chamado pelo cycle collector (collect_white usa `free_handle` diretamente,
+/// pois mark_gray já decrementou os refs internos do ciclo — cascade aqui
+/// causaria double-decrement).
+pub fn release_handle(handle: u64) {
+    // Coleta filhos ANTES de liberar (slot ainda vivo com entry acessível).
+    let children = children_of(handle);
+    free_handle(handle);
+    // Cascade: dec cada filho (pode trigger release_handle recursivo para DAGs).
+    for child in children {
+        rc_dec_handle(child);
+    }
 }
 
 /// Immutable access to an entry. `f` receives `None` for invalid handles.
@@ -874,8 +815,10 @@ pub fn with_two_entries<R>(
 
 /// Incrementa a contagem de referências de um handle.
 ///
-/// Se o handle estava Purple (candidato a ciclo), restaura para Black —
-/// significa que alguém ainda tem uma referência forte, não é ciclo.
+/// Paz et al. 2007: limpa buf_epoch — handle tem nova referência externa,
+/// não é candidato a ciclo. O objeto pode ainda estar em possible_roots
+/// (lazy removal), mas será ignorado pelo sliding view filter em
+/// collect_cycles quando buf_epoch == 0.
 ///
 /// No-op para handle inválido ou já liberado.
 pub fn rc_inc_handle(handle: u64) {
@@ -891,29 +834,26 @@ pub fn rc_inc_handle(handle: u64) {
         return;
     }
     slot.strong.fetch_add(1, Ordering::Relaxed);
-    // Restaurar para Black: handle tem nova referência, não é candidato a ciclo.
-    slot.color
-        .compare_exchange(
-            Color::Purple as u8,
-            Color::Black as u8,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        )
-        .ok();
+    // Limpar buf_epoch: nova referência externa confirma que não é ciclo.
+    // O objeto pode ainda estar na fila de possible_roots, mas o filter
+    // buf_epoch == 0 no collect_cycles o descarta em O(1).
+    slot.buf_epoch.store(0, Ordering::Relaxed);
+    slot.color.store(Color::Black as u8, Ordering::Relaxed);
 }
 
 /// Decrementa a contagem de referências de um handle.
 ///
 /// - Se count chega a 0: libera o handle imediatamente via `free_handle`.
-/// - Se count cai mas não chega a 0: marca Purple e adiciona ao `possible_roots`
-///   para inspeção pelo cycle collector (Bacon-Rajan).
+/// - Se count cai mas não chega a 0: Paz et al. 2007 coalescing — só
+///   enfileira em possible_roots se buf_epoch == 0 (não já buffered).
+///   Grava o epoch atual como buf_epoch. O(1) sem dedup posterior.
 ///
 /// No-op para handle inválido ou já liberado.
 pub fn rc_dec_handle(handle: u64) {
     if handle == 0 {
         return;
     }
-    let needs_free = {
+    let result = {
         let guard = shard_for_handle(handle)
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -924,21 +864,33 @@ pub fn rc_dec_handle(handle: u64) {
         }
         let prev = slot.strong.fetch_sub(1, Ordering::Release);
         if prev <= 1 {
-            // count foi de 1 → 0; liberar após soltar o lock.
-            true
+            // rc → 0: liberar imediatamente.
+            Some(true)
         } else {
-            // count > 0 após decremento — possível raiz de ciclo.
-            slot.color.store(Color::Purple as u8, Ordering::Relaxed);
-            false
+            // rc > 0: candidato a ciclo — coalescing Paz et al.
+            // Só enfileira se ainda não está no buffer (buf_epoch == 0).
+            let already_buffered = slot.buf_epoch.load(Ordering::Relaxed) != 0;
+            if !already_buffered {
+                let epoch = CURRENT_EPOCH.load(Ordering::Relaxed) as u32;
+                slot.buf_epoch.store(epoch, Ordering::Relaxed);
+                Some(false)
+            } else {
+                None // já buffered, coalescing: não re-enfileira
+            }
         }
     };
-    if needs_free {
-        free_handle(handle);
-    } else {
-        possible_roots()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(handle);
+    match result {
+        Some(true) => {
+            // rc→0: libera com cascade para propagar dec aos filhos GC.
+            release_handle(handle);
+        }
+        Some(false) => {
+            possible_roots()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(handle);
+        }
+        None => {} // coalesced
     }
 }
 

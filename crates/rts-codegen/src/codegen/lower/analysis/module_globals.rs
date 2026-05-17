@@ -94,13 +94,8 @@ pub(crate) fn collect_module_globals(
             // arbitrarios (ptr, valor numerico) mas a regra do
             // scanner conservativo (gen != 0) ja' filtra falsos
             // positivos.
-            if matches!(ty, ValTy::Handle) {
-                use cranelift_module::DataId;
-                let _ = DataId::from_u32; // garante o tipo
-                crate::namespaces::gc::global_roots::push_pending_data_id(
-                    data_id.as_u32(),
-                );
-            }
+            // GC RC-based (Fase 2 #1007): global_roots removido.
+            // Fase 3 emitirá rc_inc na inicialização de globals Handle-typed.
 
             globals.insert(name, GlobalVar { data_id, ty });
         }

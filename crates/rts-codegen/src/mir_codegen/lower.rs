@@ -293,51 +293,7 @@ pub fn lower_mir_func_with_decls(
     }
     builder.finalize();
 
-    // Pre-compila para extrair stack maps ANTES de define_function (que
-    // limpa o ctx). Espelha o mesmo padrão do codegen AST autoritativo.
-    {
-        use cranelift_codegen::control::ControlPlane;
-        let mut ctrl = ControlPlane::default();
-        let gc_debug = std::env::var("RTS_GC_DEBUG").is_ok();
-        match ctx.compile(module.isa(), &mut ctrl) {
-            Ok(compiled) => {
-                let raw_maps = compiled.buffer.user_stack_maps();
-                if gc_debug {
-                    eprintln!(
-                        "[gc-mir] fn `{}` — {} raw stack map entries",
-                        mir.name,
-                        raw_maps.len()
-                    );
-                }
-                let maps: Vec<(u32, Vec<u32>)> = raw_maps
-                    .iter()
-                    .filter_map(|(ret_offset, _, map)| {
-                        let offsets: Vec<u32> =
-                            map.entries().map(|(_, sp_off)| sp_off).collect();
-                        if offsets.is_empty() {
-                            None
-                        } else {
-                            Some((*ret_offset, offsets))
-                        }
-                    })
-                    .collect();
-                if !maps.is_empty() {
-                    rts_runtime::namespaces::gc::stack_map_registry::push_pending(
-                        func_id.as_u32(),
-                        maps,
-                    );
-                }
-            }
-            Err(e) => {
-                if gc_debug {
-                    eprintln!(
-                        "[gc-mir] fn `{}` — pre-compile failed: {}",
-                        mir.name, e.inner
-                    );
-                }
-            }
-        }
-    }
+    // GC RC-based (Fase 2 #1007): stack map pre-compile removido.
 
     module
         .define_function(func_id, &mut ctx)
@@ -780,14 +736,15 @@ fn lower_inst(
             }
         }
 
-        // GC stack map: marca o valor pra que Cranelift inclua seu slot
-        // no stack map quando a fn for compilada. Coletado depois via
-        // ctx.compiled_code() e registrado em stack_map_registry.
+        // GC RC-based (Fase 2 #1007): DeclareGcValue é no-op — stack maps
+        // não são usados pelo collector Paz et al. 2007. A instrução é mantida
+        // no MIR para marcar semanticamente que o valor é um handle GC; Fase 3
+        // emitirá rc_inc aqui quando codegen rastrear scope/drop.
         DeclareGcValue { val } => {
-            let v = vmap.get(val).copied().ok_or_else(|| {
+            // Valida que o ValueId existe (mantém invariante de verificação).
+            let _ = vmap.get(val).copied().ok_or_else(|| {
                 anyhow!("DeclareGcValue references unknown ValueId v{}", val)
             })?;
-            builder.declare_value_needs_stack_map(v);
         }
 
         // Atomics: Cranelift 0.131 não expõe MemOrder no IR — todos

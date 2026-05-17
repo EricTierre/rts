@@ -1070,25 +1070,15 @@ impl<'m, 'fb> FnCtx<'m, 'fb> {
         Ok(())
     }
 
-    /// Promotes a static string literal to a GC handle.
-    /// Declare `val` (a GC handle) to Cranelift's stack-map tracking.
-    /// Cranelift will spill this value at every non-tail-call safepoint where
-    /// it is live, and record it in the `UserStackMap` for that call.
-    /// The GC collector reads these maps during `finish_cycle()` to find roots.
-    ///
-    /// Prefer `declare_gc_var` when the handle will be stored in a Variable —
-    /// Variables span loop iterations (phi nodes) while Values are single SSA defs.
-    pub fn declare_gc_handle(&mut self, val: Value) {
-        self.builder.declare_value_needs_stack_map(val);
-    }
+    /// No-op: GC RC-based (Paz et al. 2007) não usa Cranelift stack maps.
+    /// Mantido por compatibilidade de call sites — remover call sites é
+    /// follow-up (Fase 4 #1007).
+    #[inline(always)]
+    pub fn declare_gc_handle(&mut self, _val: Value) {}
 
-    /// Declare a Variable (SSA variable holding a GC handle) for stack-map tracking.
-    /// Unlike `declare_gc_handle`, this propagates to ALL SSA values associated
-    /// with the variable, including phi nodes created at loop headers. Use this
-    /// for any `Variable` whose current value is a live GC handle.
-    pub fn declare_gc_var(&mut self, var: cranelift_frontend::Variable) {
-        self.builder.declare_var_needs_stack_map(var);
-    }
+    /// No-op: GC RC-based não usa stack-map vars.
+    #[inline(always)]
+    pub fn declare_gc_var(&mut self, _var: cranelift_frontend::Variable) {}
 
     pub fn emit_str_handle(&mut self, bytes: &[u8]) -> Result<TypedVal> {
         // Dedup per-block: reuse SSA Value only within the same basic block.

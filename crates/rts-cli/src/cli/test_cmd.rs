@@ -41,78 +41,127 @@ pub fn command(path: Option<String>) -> Result<()> {
     // Multi-file: isola cada fixture em subprocess. Crash (segfault,
     // OOM, panic na thread main) vira "1 failed file" e o runner segue
     // para o proximo arquivo. Ver #314.
+    //
+    // Paralelismo: subprocessos rodam concorrentemente (até num_cpus
+    // workers). Output de cada arquivo é acumulado e printado em ordem
+    // de descoberta, sem interleaving.
+    let exe = std::env::current_exe()
+        .map_err(|e| anyhow::anyhow!("failed to locate rts executable: {e}"))?;
+    let backtrace_val = std::env::var("RUST_BACKTRACE").unwrap_or_else(|_| "1".to_string());
+
+    #[derive(Debug)]
+    struct FileResult {
+        label: String,
+        stderr: String,
+        stdout: String,
+        status: Option<std::process::ExitStatus>,
+        spawn_err: Option<String>,
+    }
+
+    let results: Vec<FileResult> = {
+        use std::sync::{Arc, Mutex};
+        let queue = Arc::new(Mutex::new(files.iter().enumerate()));
+        let parallelism = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let results_store: Arc<Mutex<Vec<(usize, FileResult)>>> =
+            Arc::new(Mutex::new(Vec::with_capacity(files.len())));
+
+        std::thread::scope(|s| {
+            for _ in 0..parallelism {
+                let queue = Arc::clone(&queue);
+                let results_store = Arc::clone(&results_store);
+                let exe = &exe;
+                let backtrace_val = &backtrace_val;
+                let _files = &files;
+                let root = &root;
+                s.spawn(move || loop {
+                    let (idx, file) = {
+                        let mut q = queue.lock().unwrap();
+                        match q.next() {
+                            Some((i, f)) => (i, f),
+                            None => break,
+                        }
+                    };
+                    let label = relative_label(file, root);
+                    let result = match std::process::Command::new(exe)
+                        .arg("test")
+                        .arg(file)
+                        .env("RUST_BACKTRACE", backtrace_val.as_str())
+                        .env("RTS_TEST_TRACE_STAGES", "1")
+                        .output()
+                    {
+                        Ok(o) => FileResult {
+                            label,
+                            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+                            status: Some(o.status),
+                            spawn_err: None,
+                        },
+                        Err(e) => FileResult {
+                            label,
+                            stderr: String::new(),
+                            stdout: String::new(),
+                            status: None,
+                            spawn_err: Some(e.to_string()),
+                        },
+                    };
+                    results_store.lock().unwrap().push((idx, result));
+                });
+            }
+        });
+
+        let mut v = Arc::try_unwrap(results_store).unwrap().into_inner().unwrap();
+        v.sort_unstable_by_key(|(i, _)| *i);
+        v.into_iter().map(|(_, r)| r).collect()
+    };
+
     let mut total_files = 0usize;
     let mut failed_files = 0usize;
     let mut grand_passed = 0usize;
     let mut grand_failed = 0usize;
-    let exe = std::env::current_exe()
-        .map_err(|e| anyhow::anyhow!("failed to locate rts executable: {e}"))?;
 
-    for file in &files {
+    for result in &results {
         total_files += 1;
-        let label = relative_label(file, &root);
-        eprintln!("\n{}", dim(&label));
+        eprintln!("\n{}", dim(&result.label));
 
-        let output = std::process::Command::new(&exe)
-            .arg("test")
-            .arg(file)
-            // RUST_BACKTRACE=1 garante backtrace nativa em crashes do
-            // codegen/runtime — printada pra stderr pelo runtime do Rust
-            // antes do processo morrer. Sem isso, segfaults so' viram
-            // exit code sem contexto. Nao sobrescreve var ja' setada
-            // pelo user.
-            .env("RUST_BACKTRACE", std::env::var("RUST_BACKTRACE").unwrap_or_else(|_| "1".to_string()))
-            // Liga trace de etapas no child — `[trace] invoking __RTS_MAIN`
-            // antes de um segfault aponta exatamente onde morreu (#314).
-            .env("RTS_TEST_TRACE_STAGES", "1")
-            .output();
-        let output = match output {
-            Ok(o) => o,
-            Err(e) => {
-                eprintln!("  failed to spawn child: {e}");
-                failed_files += 1;
-                grand_failed += 1;
-                continue;
-            }
-        };
+        if let Some(ref e) = result.spawn_err {
+            eprintln!("  failed to spawn child: {e}");
+            failed_files += 1;
+            grand_failed += 1;
+            continue;
+        }
 
-        // Re-emit child stderr (onde vai o output do rts test e' panics
-        // do Rust). Sem o header de arquivo — ja' imprimimos acima.
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        emit_child_output(&stderr, &label);
+        emit_child_output(&result.stderr, &result.label);
 
-        // Parseia linha de resumo: " X tests passed" / " Y tests failed".
-        let (file_passed, file_failed) = parse_summary_counts(&stderr);
+        let (file_passed, file_failed) = parse_summary_counts(&result.stderr);
         grand_passed += file_passed;
         grand_failed += file_failed;
 
-        let crashed = !output.status.success() && file_failed == 0 && file_passed == 0;
+        let status_ok = result.status.as_ref().map(|s| s.success()).unwrap_or(false);
+        let crashed = !status_ok && file_failed == 0 && file_passed == 0;
         if crashed {
-            // Crash sem nenhum teste reportado — conta como 1 failed.
             grand_failed += 1;
             failed_files += 1;
-            let code = output
+            let code = result
                 .status
-                .code()
+                .as_ref()
+                .and_then(|s| s.code())
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "signal".to_string());
-            // Emite stdout do filho (prints do user TS antes do crash)
-            // e stderr completo pra dar contexto. stderr ja' foi
-            // re-emitido acima — aqui so' o stdout pra nao duplicar.
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if !stdout.trim().is_empty() {
+            if !result.stdout.trim().is_empty() {
                 eprintln!("  {} child stdout (last output before crash):", dim("│"));
-                for line in stdout.lines() {
+                for line in result.stdout.lines() {
                     eprintln!("  {} {line}", dim("│"));
                 }
             }
             eprintln!(
                 "  {} {} — codigo {} (Windows: -1073741819=ACCESS_VIOLATION, -1073740791=HEAP_CORRUPTION)",
                 red("✗"),
-                red(&format!("crashed")),
+                red("crashed"),
                 code,
             );
-        } else if !output.status.success() || file_failed > 0 {
+        } else if !status_ok || file_failed > 0 {
             failed_files += 1;
         }
     }
