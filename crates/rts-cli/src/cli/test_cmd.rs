@@ -13,6 +13,22 @@ use anyhow::Result;
 use crate::compile_options::CompileOptions;
 use crate::namespaces::test::runner;
 
+/// Outcome of running one test file in a subprocess.
+#[derive(Debug)]
+enum Outcome {
+    Pass { tests: usize },
+    Fail { passed: usize, failed: usize, stderr: String },
+    Crash { code: String, stderr: String },
+    Timeout,
+    SpawnErr(String),
+}
+
+#[derive(Debug)]
+struct FileResult {
+    label: String,
+    outcome: Outcome,
+}
+
 pub fn command(path: Option<String>) -> Result<()> {
     let root = match path {
         Some(ref p) => PathBuf::from(p),
@@ -30,50 +46,41 @@ pub fn command(path: Option<String>) -> Result<()> {
         return Ok(());
     }
 
-    // Single-file mode: roda in-process. Tambem e' o modo usado pelo
-    // pai ao spawnar `rts test <file>` para isolar fixtures que
-    // segfault/OOM (#314) — assim um crash em um arquivo nao aborta a
-    // suite inteira.
+    // Single-file: run in-process (also used by parent when spawning child).
     if files.len() == 1 {
         return run_single_in_process(&files[0], &root);
     }
 
-    // Multi-file: isola cada fixture em subprocess. Crash (segfault,
-    // OOM, panic na thread main) vira "1 failed file" e o runner segue
-    // para o proximo arquivo. Ver #314.
-    //
-    // Paralelismo: subprocessos rodam concorrentemente (até num_cpus
-    // workers). Output de cada arquivo é acumulado e printado em ordem
-    // de descoberta, sem interleaving.
+    // Multi-file: parallel subprocesses, one per worker thread.
+    // Each completed file prints a status line immediately (print_mutex guards
+    // stderr so lines don't interleave). Full details for failures are
+    // buffered and printed at the end.
     let exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("failed to locate rts executable: {e}"))?;
     let backtrace_val = std::env::var("RUST_BACKTRACE").unwrap_or_else(|_| "1".to_string());
 
-    #[derive(Debug)]
-    struct FileResult {
-        label: String,
-        stderr: String,
-        stdout: String,
-        status: Option<std::process::ExitStatus>,
-        spawn_err: Option<String>,
-    }
-
+    let total_count = files.len();
     let results: Vec<FileResult> = {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
+
         let queue = Arc::new(Mutex::new(files.iter().enumerate()));
         let parallelism = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
         let results_store: Arc<Mutex<Vec<(usize, FileResult)>>> =
             Arc::new(Mutex::new(Vec::with_capacity(files.len())));
+        let done_count = Arc::new(AtomicUsize::new(0));
+        let print_mutex = Arc::new(Mutex::new(()));
 
         std::thread::scope(|s| {
             for _ in 0..parallelism {
                 let queue = Arc::clone(&queue);
                 let results_store = Arc::clone(&results_store);
+                let done_count = Arc::clone(&done_count);
+                let print_mutex = Arc::clone(&print_mutex);
                 let exe = &exe;
                 let backtrace_val = &backtrace_val;
-                let _files = &files;
                 let root = &root;
                 s.spawn(move || loop {
                     let (idx, file) = {
@@ -84,28 +91,34 @@ pub fn command(path: Option<String>) -> Result<()> {
                         }
                     };
                     let label = relative_label(file, root);
-                    let result = match std::process::Command::new(exe)
-                        .arg("test")
-                        .arg(file)
-                        .env("RUST_BACKTRACE", backtrace_val.as_str())
-                        .env("RTS_TEST_TRACE_STAGES", "1")
-                        .output()
+                    let result = run_child_with_timeout(exe, file, backtrace_val, &label);
+                    let n = done_count.fetch_add(1, Ordering::Relaxed) + 1;
+
+                    // Print one status line per completed file — mutex ensures
+                    // no interleaving between threads.
                     {
-                        Ok(o) => FileResult {
-                            label,
-                            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
-                            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-                            status: Some(o.status),
-                            spawn_err: None,
-                        },
-                        Err(e) => FileResult {
-                            label,
-                            stderr: String::new(),
-                            stdout: String::new(),
-                            status: None,
-                            spawn_err: Some(e.to_string()),
-                        },
-                    };
+                        let _guard = print_mutex.lock().unwrap();
+                        let prefix = format!("\x1b[2m[{n}/{total_count}]\x1b[0m");
+                        match &result.outcome {
+                            Outcome::Pass { tests } =>
+                                eprintln!("{prefix} {} {} \x1b[2m({tests} test{})\x1b[0m",
+                                    green("✓"), label,
+                                    if *tests == 1 { "" } else { "s" }),
+                            Outcome::Fail { failed, passed, .. } =>
+                                eprintln!("{prefix} {} {} \x1b[2m({passed} passed, {failed} failed)\x1b[0m",
+                                    red("✗"), label),
+                            Outcome::Crash { code, .. } =>
+                                eprintln!("{prefix} {} {} \x1b[2m(crash {code})\x1b[0m",
+                                    red("✗"), label),
+                            Outcome::Timeout =>
+                                eprintln!("{prefix} \x1b[33m⏱\x1b[0m {} \x1b[2m(timeout)\x1b[0m",
+                                    label),
+                            Outcome::SpawnErr(e) =>
+                                eprintln!("{prefix} {} {} \x1b[2m(spawn: {e})\x1b[0m",
+                                    red("✗"), label),
+                        }
+                    }
+
                     results_store.lock().unwrap().push((idx, result));
                 });
             }
@@ -116,75 +129,64 @@ pub fn command(path: Option<String>) -> Result<()> {
         v.into_iter().map(|(_, r)| r).collect()
     };
 
-    let mut total_files = 0usize;
-    let mut failed_files = 0usize;
+    // Print full details only for failures.
+    let mut any_detail = false;
+    for result in &results {
+        let details = match &result.outcome {
+            Outcome::Fail { stderr, .. } | Outcome::Crash { stderr, .. } => Some(stderr.as_str()),
+            _ => None,
+        };
+        if let Some(stderr) = details {
+            if !any_detail {
+                eprintln!("\n\x1b[2m{}\x1b[0m", "─".repeat(40));
+                eprintln!("\x1b[1mFAILURES\x1b[0m");
+                any_detail = true;
+            }
+            eprintln!("\n\x1b[2m{}\x1b[0m", result.label);
+            emit_child_output(stderr);
+        }
+    }
+
+    // Grand summary.
+    let mut pass_files = 0usize;
+    let mut fail_files = 0usize;
+    let mut timeout_files = 0usize;
     let mut grand_passed = 0usize;
     let mut grand_failed = 0usize;
-
     for result in &results {
-        total_files += 1;
-        eprintln!("\n{}", dim(&result.label));
-
-        if let Some(ref e) = result.spawn_err {
-            eprintln!("  failed to spawn child: {e}");
-            failed_files += 1;
-            grand_failed += 1;
-            continue;
-        }
-
-        emit_child_output(&result.stderr, &result.label);
-
-        let (file_passed, file_failed) = parse_summary_counts(&result.stderr);
-        grand_passed += file_passed;
-        grand_failed += file_failed;
-
-        let status_ok = result.status.as_ref().map(|s| s.success()).unwrap_or(false);
-        let crashed = !status_ok && file_failed == 0 && file_passed == 0;
-        if crashed {
-            grand_failed += 1;
-            failed_files += 1;
-            let code = result
-                .status
-                .as_ref()
-                .and_then(|s| s.code())
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "signal".to_string());
-            if !result.stdout.trim().is_empty() {
-                eprintln!("  {} child stdout (last output before crash):", dim("│"));
-                for line in result.stdout.lines() {
-                    eprintln!("  {} {line}", dim("│"));
-                }
+        match &result.outcome {
+            Outcome::Pass { tests } => { pass_files += 1; grand_passed += tests; }
+            Outcome::Fail { passed, failed, .. } => {
+                fail_files += 1;
+                grand_passed += passed;
+                grand_failed += failed;
             }
-            eprintln!(
-                "  {} {} — codigo {} (Windows: -1073741819=ACCESS_VIOLATION, -1073740791=HEAP_CORRUPTION)",
-                red("✗"),
-                red("crashed"),
-                code,
-            );
-        } else if !status_ok || file_failed > 0 {
-            failed_files += 1;
+            Outcome::Crash { .. } | Outcome::SpawnErr(_) => { fail_files += 1; grand_failed += 1; }
+            Outcome::Timeout => { timeout_files += 1; fail_files += 1; }
         }
     }
 
-    // Grand summary when more than one file ran.
-    if total_files > 1 {
-        let sep = format!("\x1b[2m{}\x1b[0m", "─".repeat(40));
-        eprintln!("\n{sep}");
-        eprintln!(" Files  {} passed, {} failed, {} total",
-            grand_passed_label(failed_files == 0, total_files - failed_files),
-            failed_label(failed_files),
-            total_files,
-        );
-        let total_tests = grand_passed + grand_failed;
-        eprintln!(" Tests  {} passed, {} failed, {} total",
-            grand_passed_label(grand_failed == 0, grand_passed),
-            failed_label(grand_failed),
-            total_tests,
-        );
-        eprintln!();
-    }
+    let sep = format!("\x1b[2m{}\x1b[0m", "─".repeat(40));
+    eprintln!("\n{sep}");
+    let timeout_part = if timeout_files > 0 {
+        format!(", {} timeout", yellow(&timeout_files.to_string()))
+    } else {
+        String::new()
+    };
+    eprintln!(" Files  {} passed, {} failed{timeout_part}, {} total",
+        grand_passed_label(fail_files == 0, pass_files),
+        failed_label(fail_files),
+        pass_files + fail_files + timeout_files,
+    );
+    let total_tests = grand_passed + grand_failed;
+    eprintln!(" Tests  {} passed, {} failed, {} total",
+        grand_passed_label(grand_failed == 0, grand_passed),
+        failed_label(grand_failed),
+        total_tests,
+    );
+    eprintln!();
 
-    if failed_files > 0 {
+    if fail_files > 0 {
         std::process::exit(1);
     }
     Ok(())
@@ -223,27 +225,115 @@ fn run_single_in_process(file: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Re-imprime output do child suprimindo a primeira linha em branco e
-/// o header "<label>" que ele imprimiu — o pai ja' escreveu o cabecalho.
-fn emit_child_output(stderr: &str, label: &str) {
-    let mut lines = stderr.lines();
-    // Pula primeira linha em branco e o header se baterem.
-    let mut peeked: Vec<&str> = Vec::with_capacity(2);
-    for _ in 0..2 {
-        if let Some(l) = lines.next() {
-            peeked.push(l);
-        }
-    }
-    let label_line_re = format!("\x1b[2m{label}\x1b[0m");
-    if peeked.first().map(|l| l.is_empty()).unwrap_or(false)
-        && peeked.get(1).map(|l| *l == label_line_re).unwrap_or(false)
+/// Kills a process by PID. Best-effort; errors are silently ignored.
+fn kill_by_pid(pid: u32) {
+    #[cfg(unix)]
     {
-        // header ja' impresso pelo pai
-    } else {
-        for l in peeked {
-            eprintln!("{l}");
+        // SAFETY: kill(2) with SIGKILL is always safe.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL); }
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    { let _ = pid; }
+}
+
+/// Runs one `rts test <file>` subprocess with a hard timeout.
+///
+/// On timeout: kill by PID, drop the waiter JoinHandle (detaches the thread —
+/// it exits on its own once the OS cleans up the killed process). This avoids
+/// deadlock from joining a thread that blocks in wait_with_output forever.
+fn run_child_with_timeout(
+    exe: &Path,
+    file: &Path,
+    backtrace_val: &str,
+    label: &str,
+) -> FileResult {
+    const TIMEOUT_SECS: u64 = 30;
+
+    let child = match std::process::Command::new(exe)
+        .arg("test")
+        .arg(file)
+        .env("RUST_BACKTRACE", backtrace_val)
+        .env("RTS_TEST_TRACE_STAGES", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return FileResult {
+                label: label.to_string(),
+                outcome: Outcome::SpawnErr(e.to_string()),
+            };
+        }
+    };
+
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // waiter thread: blocks in wait_with_output, sends result on channel.
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+
+    match rx.recv_timeout(std::time::Duration::from_secs(TIMEOUT_SECS)) {
+        Ok(Ok(o)) => {
+            let _ = waiter.join();
+            classify(label, &o)
+        }
+        Ok(Err(e)) => {
+            let _ = waiter.join();
+            FileResult { label: label.to_string(), outcome: Outcome::SpawnErr(format!("wait: {e}")) }
+        }
+        Err(_timeout) => {
+            kill_by_pid(pid);
+            // Drop waiter without joining — it will exit once the killed
+            // process's pipes close. Joining here would block if kill failed.
+            drop(waiter);
+            FileResult { label: label.to_string(), outcome: Outcome::Timeout }
         }
     }
+}
+
+/// Classifies a subprocess Output into an Outcome.
+fn classify(label: &str, o: &std::process::Output) -> FileResult {
+    let stderr = String::from_utf8_lossy(&o.stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+    let (passed, failed) = parse_summary_counts(&stderr);
+
+    let outcome = if o.status.success() && failed == 0 {
+        Outcome::Pass { tests: passed }
+    } else if failed > 0 || (passed > 0 && !o.status.success()) {
+        Outcome::Fail { passed, failed, stderr }
+    } else {
+        // No test counts parsed — treat as crash.
+        let code = o.status.code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "signal".to_string());
+        let mut detail = stderr;
+        if !stdout.trim().is_empty() {
+            detail.push_str("\n  --- stdout ---\n");
+            detail.push_str(&stdout);
+        }
+        Outcome::Crash { code, stderr: detail }
+    };
+
+    FileResult { label: label.to_string(), outcome }
+}
+
+/// Re-emits child stderr, skipping the first two lines (blank + label header).
+/// Child always starts with `\n<dim_label>` from run_single_in_process;
+/// parent already printed the header.
+fn emit_child_output(stderr: &str) {
+    let mut lines = stderr.lines();
+    lines.next(); // blank
+    lines.next(); // label
     for l in lines {
         eprintln!("{l}");
     }
@@ -254,20 +344,13 @@ fn parse_summary_counts(text: &str) -> (usize, usize) {
     let mut passed = 0usize;
     let mut failed = 0usize;
     for line in text.lines() {
-        // Formato emitido pelo runner: "  ✓ <N> test(s) passed",
-        // "  ✗ <N> test(s) failed". Codigos ANSI sao removidos antes.
         let plain = strip_ansi(line);
-        if let Some(n) = find_count_with_suffix(&plain, "passed") {
-            passed = n;
-        }
-        if let Some(n) = find_count_with_suffix(&plain, "failed") {
-            failed = n;
-        }
+        if let Some(n) = find_count_with_suffix(&plain, "passed") { passed = n; }
+        if let Some(n) = find_count_with_suffix(&plain, "failed") { failed = n; }
     }
     (passed, failed)
 }
 
-/// Procura padrao "<N> test(s) <suffix>" em qualquer posicao da linha.
 fn find_count_with_suffix(line: &str, suffix: &str) -> Option<usize> {
     let needle_pl = format!(" tests {suffix}");
     let needle_sg = format!(" test {suffix}");
@@ -278,8 +361,6 @@ fn find_count_with_suffix(line: &str, suffix: &str) -> Option<usize> {
     } else {
         return None;
     };
-    // Sufixo deve terminar na linha (ou seguido de whitespace), pra
-    // nao casar "passed_files" hipoteticos.
     let end = pos + key_len;
     if end != line.len() && !line.as_bytes()[end].is_ascii_whitespace() {
         return None;
@@ -296,12 +377,8 @@ fn strip_ansi(s: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'[') {
             i += 2;
-            while i < bytes.len() && !(bytes[i] as char).is_alphabetic() {
-                i += 1;
-            }
-            if i < bytes.len() {
-                i += 1;
-            }
+            while i < bytes.len() && !(bytes[i] as char).is_alphabetic() { i += 1; }
+            if i < bytes.len() { i += 1; }
         } else {
             out.push(bytes[i] as char);
             i += 1;
@@ -326,9 +403,7 @@ fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
         if path.is_dir() {
-            if name_str == "node_modules" || name_str.starts_with('.') {
-                continue;
-            }
+            if name_str == "node_modules" || name_str.starts_with('.') { continue; }
             walk_dir(&path, out);
         } else if name_str.ends_with(".test.ts") || name_str.ends_with(".spec.ts") {
             out.push(path);
@@ -337,34 +412,20 @@ fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn relative_label(file: &Path, root: &Path) -> String {
-    if root.is_file() {
-        return file.display().to_string();
-    }
+    if root.is_file() { return file.display().to_string(); }
     file.strip_prefix(root)
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| file.display().to_string())
 }
 
-fn dim(s: &str) -> String {
-    format!("\x1b[2m{s}\x1b[0m")
-}
-
-fn green(s: &str) -> String {
-    format!("\x1b[32m{s}\x1b[0m")
-}
-
-fn red(s: &str) -> String {
-    format!("\x1b[31m{s}\x1b[0m")
-}
+fn dim(s: &str) -> String { format!("\x1b[2m{s}\x1b[0m") }
+fn green(s: &str) -> String { format!("\x1b[32m{s}\x1b[0m") }
+fn red(s: &str) -> String { format!("\x1b[31m{s}\x1b[0m") }
+fn yellow(s: &str) -> String { format!("\x1b[33m{s}\x1b[0m") }
 
 fn grand_passed_label(all_ok: bool, n: usize) -> String {
-    if all_ok {
-        green(&n.to_string())
-    } else {
-        n.to_string()
-    }
+    if all_ok { green(&n.to_string()) } else { n.to_string() }
 }
-
 fn failed_label(n: usize) -> String {
     if n > 0 { red(&n.to_string()) } else { n.to_string() }
 }

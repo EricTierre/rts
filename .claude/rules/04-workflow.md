@@ -53,22 +53,51 @@ The crash handler in `src/crash.rs` uses this variable to show complete frames.
 Always run the individual file first — avoids timeout and noise from other tests.
 
 ```powershell
+$env:RUST_BACKTRACE = "full"
 cargo run -- test tests/failing.test.ts
 cargo run -- ir tests/failing.test.ts 2>&1 | head -60
+```
+
+#### Environment variables for debugging
+
+| Variable | Value | Effect |
+|---|---|---|
+| `RUST_BACKTRACE` | `full` | **Always set.** Full Rust stack frames in panics/crashes. Shallow trace = useless. |
+| `RTS_USE_MIR` | `0` | Disable MIR pipeline entirely; fall back to AST codegen. Isolates MIR-specific bugs. |
+| `RTS_USE_MIR` | `fn1,fn2` | Enable MIR only for listed functions. Bisect which fn triggers the bug. |
+| `RTS_TEST_TRACE_STAGES` | `1` | Enable push_frame/pop_frame trace instrumentation in codegen. Adds call overhead. |
+
+Typical isolation workflow when MIR is suspected:
+```powershell
+# 1. Reproduce with MIR off — if it passes, bug is in MIR codegen
+$env:RTS_USE_MIR = "0"
+cargo run -- test tests/failing.test.ts
+
+# 2. Bisect to specific function
+$env:RTS_USE_MIR = "suspect_fn"
+cargo run -- test tests/failing.test.ts
+
+# 3. Inspect IR (MIR on = default, MIR off = AST IR)
+$env:RTS_USE_MIR = "1"
+cargo run -- ir tests/failing.test.ts 2>&1 | head -100
 ```
 
 `rts ir` shows IR for each compiled function. Diagnose by:
 - **"unknown namespace member `X.Y`"** — `X.Y` has no handler in codegen (`calls/mod.rs`) or ABI. Add handler or register in ABI.
 - **"illegal instruction" / SIGILL** — invalid IR (wrong type, iconst out of range, brif missing branch). Check which block precedes the trap.
 - **"access violation"** — load/store with null ptr. Verify handles were initialized before use.
-- **Wrong result (no crash)** — compare IR to expected behavior. Look for iconst 0 as MIR placeholder, or wrong cast.
+- **Wrong result (no crash)** — compare IR to expected behavior. Look for `iconst 0` as MIR placeholder, or wrong cast.
+- **Hang (no output, no crash)** — likely infinite loop in emitted code or a blocking runtime call. Use `rts ir` to check for missing terminators or bad branch targets. Run with `RTS_USE_MIR=0` to isolate codegen layer.
+- **"you have to fill your block before switching"** — Cranelift panic: `switch_to_block(B)` called when current block has no terminator. Check trace instrumentation order in `mir_codegen/lower.rs`.
 
 Typical workflow:
-1. `cargo run -- test tests/failing.test.ts` — see the error
-2. `cargo run -- ir tests/failing.test.ts 2>&1` — inspect IR
-3. Fix in `calls/mod.rs` or relevant crate
-4. `cargo run -- test tests/failing.test.ts` — verify fix
-5. Pre-merge: `cargo build --release && cargo test --release --lib`
+1. `$env:RUST_BACKTRACE = "full"` — set first, always
+2. `cargo run -- test tests/failing.test.ts` — see the error with full trace
+3. `$env:RTS_USE_MIR = "0"; cargo run -- test tests/failing.test.ts` — check if AST path works
+4. `cargo run -- ir tests/failing.test.ts 2>&1` — inspect IR for the broken fn
+5. Fix in `mir_codegen/lower.rs`, `calls/mod.rs`, or relevant crate
+6. `cargo run -- test tests/failing.test.ts` — verify fix
+7. Pre-merge: `cargo build --release && cargo test --release --lib`
 
 ### Test structure
 
@@ -117,10 +146,15 @@ to the last confident point. Final milestone: `[▰▰▰▰▰▰▰▰▰▰] 
 ## Debug codegen — `rts ir`
 
 ```powershell
+$env:RUST_BACKTRACE = "full"
 cargo run -- ir file.ts 2>&1 | head -100
+
+# Compare MIR vs AST output side-by-side:
+$env:RTS_USE_MIR = "1"; cargo run -- ir file.ts 2>&1 > mir.txt
+$env:RTS_USE_MIR = "0"; cargo run -- ir file.ts 2>&1 > ast.txt
 ```
 
-Prints full IR for each user fn plus `__RTS_MAIN`. Output goes to stderr. Does not execute.
+Prints full Cranelift IR for each user fn plus `__RTS_MAIN`. Output goes to stderr. Does not execute.
 
 Use to spot:
 - Redundant `load`/`store` per iteration (vars not promoted to Cranelift Variable)
@@ -128,6 +162,8 @@ Use to spot:
 - Unnecessary `uextend` in comparisons going to `brif`
 - Repeated `global_value` for the same symbol
 - Extern calls that could be intrinsics
+- Missing block terminator (block with no `jump`/`return`/`brif` → Cranelift panic on next `switch_to_block`)
+- Wrong function index in colocated calls (shifting when user-fn count changes)
 
 ## Benchmarks
 

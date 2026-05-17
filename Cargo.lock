@@ -2230,6 +2230,7 @@ dependencies = [
  "console 0.15.11",
  "flate2",
  "indicatif",
+ "libc",
  "rts-abi",
  "rts-codegen",
  "rts-diagnostics",

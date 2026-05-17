@@ -228,36 +228,34 @@ pub fn lower_mir_func_with_decls(
         }
     }
 
-    // Emit trace push_frame at entry block (must switch_to_block first).
-    if trace_enabled && !cl_blocks.is_empty() {
-        builder.switch_to_block(cl_blocks[0]);
-    }
-    if trace_enabled {
-        if let (Some((file_gv, file_len)), Some((name_gv, name_len)), Some(&push_ref)) = (
-            trace_file_gv,
-            trace_name_gv,
-            func_ref_cache.get("__trace_push__"),
-        ) {
-            let file_ptr = {
-                let gv = builder.ins().global_value(ptr_type, file_gv);
-                if ptr_type != cl::I64 { builder.ins().uextend(cl::I64, gv) } else { gv }
-            };
-            let file_len_v = builder.ins().iconst(cl::I64, file_len as i64);
-            let name_ptr = {
-                let gv = builder.ins().global_value(ptr_type, name_gv);
-                if ptr_type != cl::I64 { builder.ins().uextend(cl::I64, gv) } else { gv }
-            };
-            let name_len_v = builder.ins().iconst(cl::I64, name_len as i64);
-            let line_v = builder.ins().iconst(cl::I64, mir.source_line as i64);
-            let col_v = builder.ins().iconst(cl::I64, 0i64);
-            builder.ins().call(push_ref, &[file_ptr, file_len_v, name_ptr, name_len_v, line_v, col_v]);
-        }
-    }
-
     // Lower each block.
     for (i, bb) in mir.blocks.iter().enumerate() {
         let cl_blk = cl_blocks[i];
         builder.switch_to_block(cl_blk);
+
+        // Emit trace push_frame at entry block, after switch_to_block so
+        // we don't double-switch (which would panic if block 0 is unfilled).
+        if i == 0 && trace_enabled {
+            if let (Some((file_gv, file_len)), Some((name_gv, name_len)), Some(&push_ref)) = (
+                trace_file_gv,
+                trace_name_gv,
+                func_ref_cache.get("__trace_push__"),
+            ) {
+                let file_ptr = {
+                    let gv = builder.ins().global_value(ptr_type, file_gv);
+                    if ptr_type != cl::I64 { builder.ins().uextend(cl::I64, gv) } else { gv }
+                };
+                let file_len_v = builder.ins().iconst(cl::I64, file_len as i64);
+                let name_ptr = {
+                    let gv = builder.ins().global_value(ptr_type, name_gv);
+                    if ptr_type != cl::I64 { builder.ins().uextend(cl::I64, gv) } else { gv }
+                };
+                let name_len_v = builder.ins().iconst(cl::I64, name_len as i64);
+                let line_v = builder.ins().iconst(cl::I64, mir.source_line as i64);
+                let col_v = builder.ins().iconst(cl::I64, 0i64);
+                builder.ins().call(push_ref, &[file_ptr, file_len_v, name_ptr, name_len_v, line_v, col_v]);
+            }
+        }
 
         // Bind block params (skip entry, already bound above)
         if i != 0 {
