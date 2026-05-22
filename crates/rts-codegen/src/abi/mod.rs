@@ -55,6 +55,7 @@ pub const SPECS: &[&NamespaceSpec] = &[
     &crate::namespaces::mem::abi::SPEC,
     &crate::namespaces::trace::abi::SPEC,
     &crate::namespaces::alloc::abi::SPEC,
+    &crate::namespaces::audio::abi::SPEC,
     &crate::namespaces::bigfloat::abi::SPEC,
     &crate::namespaces::time::abi::SPEC,
     &crate::namespaces::env::abi::SPEC,

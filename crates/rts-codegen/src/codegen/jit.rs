@@ -934,6 +934,17 @@ fn runtime_symbol_table() -> Vec<(&'static str, *const u8)> {
         add_fn!("__RTS_FN_NS_TRACE_FREE", tr::__RTS_FN_NS_TRACE_FREE);
     }
 
+    // ── namespaces::audio ─────────────────────────────────────────────
+    {
+        use crate::namespaces::audio::ops as au;
+        add_fn!("__RTS_FN_NS_AUDIO_TONE", au::__RTS_FN_NS_AUDIO_TONE);
+        add_fn!("__RTS_FN_NS_AUDIO_PLAY_TONE", au::__RTS_FN_NS_AUDIO_PLAY_TONE);
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_TONE_ALL_DEVICES",
+            au::__RTS_FN_NS_AUDIO_TONE_ALL_DEVICES
+        );
+    }
+
     // ── namespaces::alloc ─────────────────────────────────────────────
     {
         use crate::namespaces::alloc::ops as a;
