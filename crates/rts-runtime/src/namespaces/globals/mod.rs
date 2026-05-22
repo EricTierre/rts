@@ -5,6 +5,7 @@
 pub mod abort;
 pub mod audio_mixer;
 pub mod audio_oscillator;
+pub mod audio_sample;
 pub mod audio_voice;
 pub mod bigint;
 pub mod dom_exception;

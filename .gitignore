@@ -45,3 +45,5 @@ rts-types/
 
 # Regras locais do desenvolvedor — pessoal, nao versionar
 local-rules.md
+musica.wav
+tmp_release/

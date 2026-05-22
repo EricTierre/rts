@@ -358,6 +358,18 @@ fn runtime_symbol_table() -> Vec<(&'static str, *const u8)> {
         add_fn!("__RTS_FN_GL_OSC_FREE", __RTS_FN_GL_OSC_FREE);
     }
 
+    // ── namespaces::globals::audio_sample (AudioSample class) ────────
+    {
+        use crate::namespaces::globals::audio_sample::instance::*;
+        add_fn!("__RTS_FN_GL_SAMPLE_LOAD", __RTS_FN_GL_SAMPLE_LOAD);
+        add_fn!("__RTS_FN_GL_SAMPLE_PLAY", __RTS_FN_GL_SAMPLE_PLAY);
+        add_fn!("__RTS_FN_GL_SAMPLE_PLAY_ON", __RTS_FN_GL_SAMPLE_PLAY_ON);
+        add_fn!("__RTS_FN_GL_SAMPLE_DURATION", __RTS_FN_GL_SAMPLE_DURATION);
+        add_fn!("__RTS_FN_GL_SAMPLE_RATE", __RTS_FN_GL_SAMPLE_RATE);
+        add_fn!("__RTS_FN_GL_SAMPLE_CHANNELS", __RTS_FN_GL_SAMPLE_CHANNELS);
+        add_fn!("__RTS_FN_GL_SAMPLE_FREE", __RTS_FN_GL_SAMPLE_FREE);
+    }
+
     // ── namespaces::globals::regexp (RegExp global class) ────────────
     use crate::namespaces::globals::regexp::instance::*;
     add_fn!("__RTS_FN_GL_REGEXP_NEW", __RTS_FN_GL_REGEXP_NEW);

@@ -40,6 +40,7 @@ pub const GLOBAL_CLASS_SPECS: &[&GlobalClassSpec] = &[
     &crate::namespaces::globals::audio_voice::abi::VOICE_CLASS_SPEC,
     &crate::namespaces::globals::audio_mixer::abi::MIXER_CLASS_SPEC,
     &crate::namespaces::globals::audio_oscillator::abi::OSCILLATOR_CLASS_SPEC,
+    &crate::namespaces::globals::audio_sample::abi::AUDIO_SAMPLE_CLASS_SPEC,
 ];
 
 pub fn global_class_lookup(name: &str) -> Option<&'static GlobalClassSpec> {
