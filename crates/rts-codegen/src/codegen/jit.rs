@@ -318,6 +318,46 @@ fn runtime_symbol_table() -> Vec<(&'static str, *const u8)> {
     add_fn!("__RTS_FN_GL_EE_LISTENER_COUNT", __RTS_FN_GL_EE_LISTENER_COUNT);
     add_fn!("__RTS_FN_GL_EE_EVENT_NAMES", __RTS_FN_GL_EE_EVENT_NAMES);
 
+    // ── namespaces::globals::audio_voice (Voice class) ───────────────
+    {
+        use crate::namespaces::globals::audio_voice::instance::*;
+        add_fn!("__RTS_FN_GL_VOICE_STOP", __RTS_FN_GL_VOICE_STOP);
+        add_fn!("__RTS_FN_GL_VOICE_PLAYING", __RTS_FN_GL_VOICE_PLAYING);
+        add_fn!("__RTS_FN_GL_VOICE_ELAPSED_MS", __RTS_FN_GL_VOICE_ELAPSED_MS);
+        add_fn!("__RTS_FN_GL_VOICE_GET_FREQ", __RTS_FN_GL_VOICE_GET_FREQ);
+        add_fn!("__RTS_FN_GL_VOICE_SET_FREQ", __RTS_FN_GL_VOICE_SET_FREQ);
+        add_fn!("__RTS_FN_GL_VOICE_GET_VOLUME", __RTS_FN_GL_VOICE_GET_VOLUME);
+        add_fn!("__RTS_FN_GL_VOICE_SET_VOLUME", __RTS_FN_GL_VOICE_SET_VOLUME);
+        add_fn!("__RTS_FN_GL_VOICE_GET_PAN", __RTS_FN_GL_VOICE_GET_PAN);
+        add_fn!("__RTS_FN_GL_VOICE_SET_PAN", __RTS_FN_GL_VOICE_SET_PAN);
+    }
+
+    // ── namespaces::globals::audio_mixer (Mixer class) ───────────────
+    {
+        use crate::namespaces::globals::audio_mixer::instance::*;
+        add_fn!("__RTS_FN_GL_MIXER_NEW", __RTS_FN_GL_MIXER_NEW);
+        add_fn!("__RTS_FN_GL_MIXER_SET_VOLUME", __RTS_FN_GL_MIXER_SET_VOLUME);
+        add_fn!("__RTS_FN_GL_MIXER_SET_PAN", __RTS_FN_GL_MIXER_SET_PAN);
+        add_fn!("__RTS_FN_GL_MIXER_SET_MUTE", __RTS_FN_GL_MIXER_SET_MUTE);
+        add_fn!("__RTS_FN_GL_MIXER_STOP_ALL", __RTS_FN_GL_MIXER_STOP_ALL);
+        add_fn!("__RTS_FN_GL_MIXER_VOICE_COUNT", __RTS_FN_GL_MIXER_VOICE_COUNT);
+    }
+
+    // ── namespaces::globals::audio_oscillator (Oscillator class) ─────
+    {
+        use crate::namespaces::globals::audio_oscillator::instance::*;
+        add_fn!("__RTS_FN_GL_OSC_NEW", __RTS_FN_GL_OSC_NEW);
+        add_fn!("__RTS_FN_GL_OSC_NEW_TYPE_FREQ", __RTS_FN_GL_OSC_NEW_TYPE_FREQ);
+        add_fn!("__RTS_FN_GL_OSC_SET_TYPE", __RTS_FN_GL_OSC_SET_TYPE);
+        add_fn!("__RTS_FN_GL_OSC_SET_FREQ", __RTS_FN_GL_OSC_SET_FREQ);
+        add_fn!("__RTS_FN_GL_OSC_SET_VOLUME", __RTS_FN_GL_OSC_SET_VOLUME);
+        add_fn!("__RTS_FN_GL_OSC_SET_PAN", __RTS_FN_GL_OSC_SET_PAN);
+        add_fn!("__RTS_FN_GL_OSC_SET_ENVELOPE", __RTS_FN_GL_OSC_SET_ENVELOPE);
+        add_fn!("__RTS_FN_GL_OSC_SET_MIXER", __RTS_FN_GL_OSC_SET_MIXER);
+        add_fn!("__RTS_FN_GL_OSC_START", __RTS_FN_GL_OSC_START);
+        add_fn!("__RTS_FN_GL_OSC_FREE", __RTS_FN_GL_OSC_FREE);
+    }
+
     // ── namespaces::globals::regexp (RegExp global class) ────────────
     use crate::namespaces::globals::regexp::instance::*;
     add_fn!("__RTS_FN_GL_REGEXP_NEW", __RTS_FN_GL_REGEXP_NEW);
@@ -942,6 +982,78 @@ fn runtime_symbol_table() -> Vec<(&'static str, *const u8)> {
         add_fn!(
             "__RTS_FN_NS_AUDIO_TONE_ALL_DEVICES",
             au::__RTS_FN_NS_AUDIO_TONE_ALL_DEVICES
+        );
+        add_fn!("__RTS_FN_NS_AUDIO_INIT", au::__RTS_FN_NS_AUDIO_INIT);
+        add_fn!("__RTS_FN_NS_AUDIO_CLOSE", au::__RTS_FN_NS_AUDIO_CLOSE);
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_MASTER_VOLUME",
+            au::__RTS_FN_NS_AUDIO_MASTER_VOLUME
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_SAMPLE_RATE",
+            au::__RTS_FN_NS_AUDIO_SAMPLE_RATE
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_CURRENT_TIME_MS",
+            au::__RTS_FN_NS_AUDIO_CURRENT_TIME_MS
+        );
+        add_fn!("__RTS_FN_NS_AUDIO_PLAY_VOICE", au::__RTS_FN_NS_AUDIO_PLAY_VOICE);
+        add_fn!("__RTS_FN_NS_AUDIO_VOICE_STOP", au::__RTS_FN_NS_AUDIO_VOICE_STOP);
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_VOICE_PLAYING",
+            au::__RTS_FN_NS_AUDIO_VOICE_PLAYING
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_VOICE_GET_FREQ",
+            au::__RTS_FN_NS_AUDIO_VOICE_GET_FREQ
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_VOICE_SET_FREQ",
+            au::__RTS_FN_NS_AUDIO_VOICE_SET_FREQ
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_VOICE_GET_VOLUME",
+            au::__RTS_FN_NS_AUDIO_VOICE_GET_VOLUME
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_VOICE_SET_VOLUME",
+            au::__RTS_FN_NS_AUDIO_VOICE_SET_VOLUME
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_VOICE_GET_PAN",
+            au::__RTS_FN_NS_AUDIO_VOICE_GET_PAN
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_VOICE_SET_PAN",
+            au::__RTS_FN_NS_AUDIO_VOICE_SET_PAN
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_VOICE_ELAPSED_MS",
+            au::__RTS_FN_NS_AUDIO_VOICE_ELAPSED_MS
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_MIXER_CREATE",
+            au::__RTS_FN_NS_AUDIO_MIXER_CREATE
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_MIXER_SET_VOLUME",
+            au::__RTS_FN_NS_AUDIO_MIXER_SET_VOLUME
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_MIXER_SET_PAN",
+            au::__RTS_FN_NS_AUDIO_MIXER_SET_PAN
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_MIXER_SET_MUTE",
+            au::__RTS_FN_NS_AUDIO_MIXER_SET_MUTE
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_MIXER_STOP_ALL",
+            au::__RTS_FN_NS_AUDIO_MIXER_STOP_ALL
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_MIXER_VOICE_COUNT",
+            au::__RTS_FN_NS_AUDIO_MIXER_VOICE_COUNT
         );
     }
 

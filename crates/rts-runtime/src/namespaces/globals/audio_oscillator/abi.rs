@@ -1,0 +1,128 @@
+//! Oscillator global class — ABI.
+
+use crate::abi::{AbiType, GlobalClassSpec, MemberKind, NamespaceMember};
+
+pub const MEMBERS: &[NamespaceMember] = &[
+    NamespaceMember {
+        name: "new",
+        kind: MemberKind::Constructor,
+        symbol: "__RTS_FN_GL_OSC_NEW",
+        args: &[],
+        returns: AbiType::Handle,
+        doc: "Cria um Oscillator sine 440Hz com volume 0.5.",
+        ts_signature: "new Oscillator(): Oscillator",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "new",
+        kind: MemberKind::Constructor,
+        symbol: "__RTS_FN_GL_OSC_NEW_TYPE_FREQ",
+        args: &[AbiType::I64, AbiType::F64],
+        returns: AbiType::Handle,
+        doc: "new Oscillator(type, freq): type 0=sine 1=square 2=saw 3=tri 4=noise.",
+        ts_signature: "new Oscillator(type: number, freq: number): Oscillator",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "setBaseType",
+        kind: MemberKind::InstanceMethod,
+        symbol: "__RTS_FN_GL_OSC_SET_TYPE",
+        args: &[AbiType::Handle, AbiType::I64],
+        returns: AbiType::Void,
+        doc: "0=sine 1=square 2=saw 3=tri 4=noise.",
+        ts_signature: "setType(kind: number): void",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "setBaseFreq",
+        kind: MemberKind::InstanceMethod,
+        symbol: "__RTS_FN_GL_OSC_SET_FREQ",
+        args: &[AbiType::Handle, AbiType::F64],
+        returns: AbiType::Void,
+        doc: "Frequencia em Hz.",
+        ts_signature: "setFreq(hz: number): void",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "setBaseVolume",
+        kind: MemberKind::InstanceMethod,
+        symbol: "__RTS_FN_GL_OSC_SET_VOLUME",
+        args: &[AbiType::Handle, AbiType::F64],
+        returns: AbiType::Void,
+        doc: "Volume 0..1.",
+        ts_signature: "setVolume(v: number): void",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "setBasePan",
+        kind: MemberKind::InstanceMethod,
+        symbol: "__RTS_FN_GL_OSC_SET_PAN",
+        args: &[AbiType::Handle, AbiType::F64],
+        returns: AbiType::Void,
+        doc: "Pan -1..1.",
+        ts_signature: "setPan(p: number): void",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "setEnvelope",
+        kind: MemberKind::InstanceMethod,
+        symbol: "__RTS_FN_GL_OSC_SET_ENVELOPE",
+        args: &[
+            AbiType::Handle,
+            AbiType::I64, // attack ms
+            AbiType::I64, // decay ms
+            AbiType::F64, // sustain
+            AbiType::I64, // release ms
+        ],
+        returns: AbiType::Void,
+        doc: "ADSR: attack/decay/release em ms, sustain 0..1.",
+        ts_signature: "setEnvelope(a: number, d: number, s: number, r: number): void",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "setMixer",
+        kind: MemberKind::InstanceMethod,
+        symbol: "__RTS_FN_GL_OSC_SET_MIXER",
+        args: &[AbiType::Handle, AbiType::U64],
+        returns: AbiType::Void,
+        doc: "Roteia para um Mixer bus.",
+        ts_signature: "setMixer(mixer: number): void",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "start",
+        kind: MemberKind::InstanceMethod,
+        symbol: "__RTS_FN_GL_OSC_START",
+        args: &[AbiType::Handle, AbiType::I64],
+        returns: AbiType::Handle,
+        doc: "Dispara a voz por `ms` ms (use -1 pra infinito). Retorna Voice handle.",
+        ts_signature: "start(ms: number): Voice",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "free",
+        kind: MemberKind::InstanceMethod,
+        symbol: "__RTS_FN_GL_OSC_FREE",
+        args: &[AbiType::Handle],
+        returns: AbiType::Void,
+        doc: "Libera config (a voz disparada continua tocando).",
+        ts_signature: "free(): void",
+        intrinsic: None,
+        pure: false,
+    },
+];
+
+pub const OSCILLATOR_CLASS_SPEC: GlobalClassSpec = GlobalClassSpec {
+    name: "Oscillator",
+    doc: "Configurador de voz: tipo, freq, volume, pan, envelope, mixer.",
+    members: MEMBERS,
+};

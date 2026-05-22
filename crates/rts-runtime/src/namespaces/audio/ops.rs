@@ -1,238 +1,86 @@
-//! `audio` namespace — implementacao cpal.
+//! `audio` namespace — funcoes extern "C" expostas no ABI.
 //!
-//! Estrategia: lazy-init de um stream de saida cacheado em
-//! thread_local. Cada `tone(freq, ms)` muda a frequencia compartilhada
-//! via Arc<Mutex<f32>>, espera `ms`, depois zera a frequencia (silencio).
-//! Mantemos o stream aberto pra evitar o overhead de re-open (~50ms).
+//! - `tone` / `play_tone`: compat com a fase 0 (sine wave bloqueante/async).
+//!   Implementadas em cima do engine multi-voz com uma voz unica.
+//! - `tone_all_devices`: debug, itera por todos os outputs.
+//! - `init` / `close`: lifecycle explicito (opcional).
+//! - `master_volume`: gain global.
+//! - `_create_oscillator_voice` / `_voice_set_*` / etc: helpers usados
+//!   pelas classes JS (Oscillator, Voice, Mixer). Prefixados com `_`
+//!   pra deixar claro que sao ABI interno.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::{sleep, spawn};
+use std::thread::sleep;
 use std::time::Duration;
 
-static TONE_EPOCH: AtomicU64 = AtomicU64::new(0);
-
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Sample, SampleFormat, Stream, StreamConfig};
+use cpal::{SampleFormat, Stream, StreamConfig};
 
-struct AudioCtx {
-    freq: Arc<Mutex<f32>>,
-    sample_rate: f32,
-    // Stream mantido vivo enquanto o ctx existir. Nao usamos sleep+drop;
-    // sleep mantem o stream tocando, depois zeramos a freq.
-    _stream: Stream,
-}
+use super::engine::{
+    create_mixer, engine, mixer_set_field, mixer_stop_all, mixer_voice_count, play_voice,
+    set_master_volume, stop_voice, voice_field_f32, voice_playing, voice_set_field,
+};
+use super::voice::{Envelope, OscType};
 
-unsafe impl Send for AudioCtx {}
-unsafe impl Sync for AudioCtx {}
-
-static AUDIO: OnceLock<Option<AudioCtx>> = OnceLock::new();
-
-fn init() -> Option<&'static AudioCtx> {
-    AUDIO
-        .get_or_init(|| {
-            let host = cpal::default_host();
-            eprintln!("[audio] host: {:?}", host.id());
-            if let Ok(devices) = host.output_devices() {
-                eprintln!("[audio] outputs disponiveis:");
-                for (i, d) in devices.enumerate() {
-                    eprintln!("  [{i}] {:?}", d.name().ok());
-                }
-            }
-            let device = match host.default_output_device() {
-                Some(d) => d,
-                None => {
-                    eprintln!("[audio] no default output device");
-                    return None;
-                }
-            };
-            eprintln!("[audio] device: {:?}", device.name().ok());
-            let config = match device.default_output_config() {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("[audio] default_output_config err: {e}");
-                    return None;
-                }
-            };
-            let sample_rate = config.sample_rate().0 as f32;
-            let channels = config.channels() as usize;
-            let sample_format = config.sample_format();
-            eprintln!(
-                "[audio] sr={sample_rate} ch={channels} fmt={sample_format:?}"
-            );
-            let stream_config: StreamConfig = config.into();
-
-            let freq = Arc::new(Mutex::new(0.0_f32));
-            let freq_cb = Arc::clone(&freq);
-            let mut phase: f32 = 0.0;
-
-            let stream_res: Result<Stream, cpal::BuildStreamError> = match sample_format {
-                SampleFormat::F32 => device.build_output_stream(
-                    &stream_config,
-                    move |data: &mut [f32], _| {
-                        let f = *freq_cb.lock().unwrap();
-                        fill_sine_f32(data, channels, sample_rate, f, &mut phase);
-                    },
-                    |err| eprintln!("[audio] stream error: {err}"),
-                    None,
-                ),
-                SampleFormat::I16 => device.build_output_stream(
-                    &stream_config,
-                    move |data: &mut [i16], _| {
-                        let f = *freq_cb.lock().unwrap();
-                        fill_sine_int(data, channels, sample_rate, f, &mut phase);
-                    },
-                    |err| eprintln!("[audio] stream error: {err}"),
-                    None,
-                ),
-                SampleFormat::U16 => device.build_output_stream(
-                    &stream_config,
-                    move |data: &mut [u16], _| {
-                        let f = *freq_cb.lock().unwrap();
-                        fill_sine_int(data, channels, sample_rate, f, &mut phase);
-                    },
-                    |err| eprintln!("[audio] stream error: {err}"),
-                    None,
-                ),
-                other => {
-                    eprintln!("[audio] sample format nao suportado: {other:?}");
-                    return None;
-                }
-            };
-            let stream = match stream_res {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("[audio] build_output_stream err: {e}");
-                    return None;
-                }
-            };
-            if let Err(e) = stream.play() {
-                eprintln!("[audio] stream.play err: {e}");
-                return None;
-            }
-            eprintln!("[audio] stream playing");
-            Some(AudioCtx {
-                freq,
-                sample_rate,
-                _stream: stream,
-            })
-        })
-        .as_ref()
-}
-
-fn fill_sine_f32(
-    data: &mut [f32],
-    channels: usize,
-    sample_rate: f32,
-    freq: f32,
-    phase: &mut f32,
-) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    if !LOGGED.swap(true, Ordering::Relaxed) {
-        eprintln!(
-            "[audio] primeiro callback F32: data.len()={} channels={} sr={} freq={}",
-            data.len(),
-            channels,
-            sample_rate,
-            freq
-        );
+fn str_from_abi<'a>(ptr: *const u8, len: i64) -> Option<&'a str> {
+    if ptr.is_null() || len < 0 {
+        return None;
     }
-    if freq <= 0.0 {
-        for s in data.iter_mut() {
-            *s = 0.0;
-        }
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+    std::str::from_utf8(slice).ok()
+}
+
+// ===========================================================================
+// COMPAT: tone / play_tone / tone_all_devices
+// ===========================================================================
+
+/// Sine wave bloqueante. Equivalente a `play_tone` + `sleep`.
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_TONE(freq: f64, ms: i64) {
+    if ms <= 0 {
         return;
     }
-    let step = freq * 2.0 * std::f32::consts::PI / sample_rate;
-    let amp: f32 = 0.8;
-    for frame in data.chunks_mut(channels) {
-        let v = phase.sin() * amp;
-        for s in frame.iter_mut() {
-            *s = v;
-        }
-        *phase += step;
-        if *phase > 2.0 * std::f32::consts::PI {
-            *phase -= 2.0 * std::f32::consts::PI;
-        }
-    }
+    let env = Envelope {
+        attack_ms: 1,
+        decay_ms: 0,
+        sustain: 1.0,
+        release_ms: 5,
+    };
+    play_voice(
+        OscType::Sine,
+        freq as f32,
+        0.8,
+        0.0,
+        env,
+        Some(ms as u32),
+        0,
+    );
+    sleep(Duration::from_millis((ms + 10) as u64));
 }
 
-fn fill_sine_int<T: Sample + cpal::FromSample<f32>>(
-    data: &mut [T],
-    channels: usize,
-    sample_rate: f32,
-    freq: f32,
-    phase: &mut f32,
-) {
-    if freq <= 0.0 {
-        let zero: T = T::from_sample(0.0);
-        for s in data.iter_mut() {
-            *s = zero;
-        }
+/// Sine wave fire-and-forget.
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_PLAY_TONE(freq: f64, ms: i64) {
+    if ms <= 0 {
         return;
     }
-    let step = freq * 2.0 * std::f32::consts::PI / sample_rate;
-    for frame in data.chunks_mut(channels) {
-        let v = phase.sin() * 0.25;
-        let s_val: T = T::from_sample(v);
-        for s in frame.iter_mut() {
-            *s = s_val;
-        }
-        *phase += step;
-        if *phase > 2.0 * std::f32::consts::PI {
-            *phase -= 2.0 * std::f32::consts::PI;
-        }
-    }
+    let env = Envelope {
+        attack_ms: 1,
+        decay_ms: 0,
+        sustain: 1.0,
+        release_ms: 5,
+    };
+    play_voice(
+        OscType::Sine,
+        freq as f32,
+        0.8,
+        0.0,
+        env,
+        Some(ms as u32),
+        0,
+    );
 }
 
-/// Toca o tom em um device especifico (cria stream temporario, descarta no fim).
-/// Util pra debug: itera por todos os outputs.
-fn play_on_device(device: &cpal::Device, freq: f64, ms: i64) -> Result<(), String> {
-    let config = device
-        .default_output_config()
-        .map_err(|e| format!("default_output_config: {e}"))?;
-    let sample_rate = config.sample_rate().0 as f32;
-    let channels = config.channels() as usize;
-    let sample_format = config.sample_format();
-    let stream_config: StreamConfig = config.into();
-    let f = freq as f32;
-    let mut phase: f32 = 0.0;
-    let stream: Stream = match sample_format {
-        SampleFormat::F32 => device.build_output_stream(
-            &stream_config,
-            move |data: &mut [f32], _| {
-                fill_sine_f32(data, channels, sample_rate, f, &mut phase);
-            },
-            |err| eprintln!("[audio] stream error: {err}"),
-            None,
-        ),
-        SampleFormat::I16 => device.build_output_stream(
-            &stream_config,
-            move |data: &mut [i16], _| {
-                fill_sine_int(data, channels, sample_rate, f, &mut phase);
-            },
-            |err| eprintln!("[audio] stream error: {err}"),
-            None,
-        ),
-        SampleFormat::U16 => device.build_output_stream(
-            &stream_config,
-            move |data: &mut [u16], _| {
-                fill_sine_int(data, channels, sample_rate, f, &mut phase);
-            },
-            |err| eprintln!("[audio] stream error: {err}"),
-            None,
-        ),
-        other => return Err(format!("sample format nao suportado: {other:?}")),
-    }
-    .map_err(|e| format!("build_output_stream: {e}"))?;
-    stream.play().map_err(|e| format!("play: {e}"))?;
-    sleep(Duration::from_millis(ms as u64));
-    // drop(stream) implicito ao sair da fn
-    Ok(())
-}
-
-/// Itera por todos os outputs. Em cada um abre stream, toca `freq` por `ms`, fecha.
+/// Debug: itera por todos os outputs.
 #[unsafe(no_mangle)]
 pub extern "C" fn __RTS_FN_NS_AUDIO_TONE_ALL_DEVICES(freq: f64, ms: i64) {
     if ms <= 0 {
@@ -253,59 +101,207 @@ pub extern "C" fn __RTS_FN_NS_AUDIO_TONE_ALL_DEVICES(freq: f64, ms: i64) {
             Ok(()) => eprintln!("[audio]     OK"),
             Err(e) => eprintln!("[audio]     FAIL: {e}"),
         }
-        // gap curto entre devices pra voce ouvir separadamente
         sleep(Duration::from_millis(300));
     }
     eprintln!("[audio] varredura concluida");
 }
 
-/// Dispara um tom e retorna imediatamente. A duracao do som eh
-/// controlada por uma thread auxiliar; se outro `play_tone` rodar
-/// durante o tempo, ele assume o controle e o anterior nao zera a freq.
-#[unsafe(no_mangle)]
-pub extern "C" fn __RTS_FN_NS_AUDIO_PLAY_TONE(freq: f64, ms: i64) {
-    if ms <= 0 {
-        return;
+fn play_on_device(device: &cpal::Device, freq: f64, ms: i64) -> Result<(), String> {
+    let config = device
+        .default_output_config()
+        .map_err(|e| format!("default_output_config: {e}"))?;
+    let sample_rate = config.sample_rate().0 as f32;
+    let channels = config.channels() as usize;
+    let sample_format = config.sample_format();
+    let stream_config: StreamConfig = config.into();
+    let f = freq as f32;
+    let mut phase: f32 = 0.0;
+    let stream: Stream = match sample_format {
+        SampleFormat::F32 => device.build_output_stream(
+            &stream_config,
+            move |data: &mut [f32], _| {
+                fill_sine(data, channels, sample_rate, f, &mut phase);
+            },
+            |err| eprintln!("[audio] stream error: {err}"),
+            None,
+        ),
+        other => return Err(format!("sample format nao suportado: {other:?}")),
     }
-    let Some(ctx) = init() else {
-        eprintln!("[audio] init() falhou; play_tone({freq},{ms}) ignorado");
-        return;
-    };
-    let my_epoch = TONE_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
-    {
-        let mut f = ctx.freq.lock().unwrap();
-        *f = freq as f32;
-    }
-    let freq_handle = Arc::clone(&ctx.freq);
-    spawn(move || {
-        sleep(Duration::from_millis(ms as u64));
-        if TONE_EPOCH.load(Ordering::Relaxed) == my_epoch {
-            let mut f = freq_handle.lock().unwrap();
-            *f = 0.0;
-        }
-    });
+    .map_err(|e| format!("build_output_stream: {e}"))?;
+    stream.play().map_err(|e| format!("play: {e}"))?;
+    sleep(Duration::from_millis(ms as u64));
+    Ok(())
 }
 
-/// Toca uma sine wave de `freq` Hz por `ms` milissegundos. Bloqueante.
+fn fill_sine(data: &mut [f32], channels: usize, sr: f32, freq: f32, phase: &mut f32) {
+    let step = freq * std::f32::consts::TAU / sr;
+    for frame in data.chunks_mut(channels) {
+        let v = phase.sin() * 0.8;
+        for s in frame.iter_mut() {
+            *s = v;
+        }
+        *phase += step;
+        if *phase > std::f32::consts::TAU {
+            *phase -= std::f32::consts::TAU;
+        }
+    }
+}
+
+// ===========================================================================
+// LIFECYCLE
+// ===========================================================================
+
+/// Forca init do engine. Util pra pre-aquecer antes do hot path.
 #[unsafe(no_mangle)]
-pub extern "C" fn __RTS_FN_NS_AUDIO_TONE(freq: f64, ms: i64) {
-    if ms <= 0 {
-        return;
-    }
-    let Some(ctx) = init() else {
-        eprintln!("[audio] init() falhou; tone({freq},{ms}) ignorado");
-        return;
+pub extern "C" fn __RTS_FN_NS_AUDIO_INIT() {
+    let _ = engine();
+}
+
+/// No-op por enquanto (engine vive enquanto o processo viver).
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_CLOSE() {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_MASTER_VOLUME(v: f64) {
+    set_master_volume(v as f32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_SAMPLE_RATE() -> f64 {
+    engine().map(|e| e.sample_rate as f64).unwrap_or(0.0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_CURRENT_TIME_MS() -> i64 {
+    let Some(e) = engine() else {
+        return 0;
     };
-    eprintln!("[audio] tone freq={freq} ms={ms}");
-    {
-        let mut f = ctx.freq.lock().unwrap();
-        *f = freq as f32;
-    }
-    sleep(Duration::from_millis(ms as u64));
-    {
-        let mut f = ctx.freq.lock().unwrap();
-        *f = 0.0;
-    }
-    // referencia ao sample_rate so' pra evitar warning de campo nao usado
-    let _ = ctx.sample_rate;
+    let frames = e.current_time_frames.load(std::sync::atomic::Ordering::Relaxed);
+    (frames as f64 * 1000.0 / e.sample_rate as f64) as i64
+}
+
+// ===========================================================================
+// VOICE HELPERS (usados pelas classes JS)
+// ===========================================================================
+
+/// Cria uma voz e retorna o handle. Args na ABI plana: osc_type como i64
+/// (0=sine, 1=square, 2=saw, 3=tri, 4=noise), freq/vol/pan f64,
+/// env_a/d/r em ms i64, sustain f64, duration_ms i64 (<0 = infinito),
+/// mixer_id u64.
+///
+/// Aridade 9 - dividido em 2 calls pra simplificar.
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_PLAY_VOICE(
+    osc_kind: i64,
+    freq: f64,
+    volume: f64,
+    pan: f64,
+    attack_ms: i64,
+    decay_ms: i64,
+    sustain: f64,
+    release_ms: i64,
+    duration_ms: i64,
+    mixer_id: u64,
+) -> u64 {
+    let osc = match osc_kind {
+        0 => OscType::Sine,
+        1 => OscType::Square,
+        2 => OscType::Sawtooth,
+        3 => OscType::Triangle,
+        4 => OscType::Noise,
+        _ => OscType::Sine,
+    };
+    let env = Envelope {
+        attack_ms: attack_ms.max(0) as u32,
+        decay_ms: decay_ms.max(0) as u32,
+        sustain: sustain as f32,
+        release_ms: release_ms.max(0) as u32,
+    };
+    let dur = if duration_ms < 0 {
+        None
+    } else {
+        Some(duration_ms as u32)
+    };
+    play_voice(osc, freq as f32, volume as f32, pan as f32, env, dur, mixer_id).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_VOICE_STOP(id: u64, fade_ms: i64) {
+    stop_voice(id, fade_ms.max(0) as u32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_VOICE_PLAYING(id: u64) -> i64 {
+    if voice_playing(id) { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_VOICE_GET_FREQ(id: u64) -> f64 {
+    voice_field_f32(id, |v| v.freq) as f64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_VOICE_SET_FREQ(id: u64, freq: f64) {
+    voice_set_field(id, |v| v.freq = freq as f32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_VOICE_GET_VOLUME(id: u64) -> f64 {
+    voice_field_f32(id, |v| v.volume) as f64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_VOICE_SET_VOLUME(id: u64, vol: f64) {
+    voice_set_field(id, |v| v.volume = vol as f32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_VOICE_GET_PAN(id: u64) -> f64 {
+    voice_field_f32(id, |v| v.pan) as f64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_VOICE_SET_PAN(id: u64, pan: f64) {
+    voice_set_field(id, |v| v.pan = pan as f32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_VOICE_ELAPSED_MS(id: u64) -> i64 {
+    let Some(eng) = engine() else { return 0 };
+    let frames = voice_field_f32(id, |v| v.elapsed_frames as f32);
+    (frames * 1000.0 / eng.sample_rate) as i64
+}
+
+// ===========================================================================
+// MIXER HELPERS
+// ===========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_MIXER_CREATE() -> u64 {
+    create_mixer()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_MIXER_SET_VOLUME(id: u64, vol: f64) {
+    mixer_set_field(id, |m| m.volume = vol as f32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_MIXER_SET_PAN(id: u64, pan: f64) {
+    mixer_set_field(id, |m| m.pan = pan as f32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_MIXER_SET_MUTE(id: u64, mute: i64) {
+    mixer_set_field(id, |m| m.mute = mute != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_MIXER_STOP_ALL(id: u64, fade_ms: i64) {
+    mixer_stop_all(id, fade_ms.max(0) as u32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_MIXER_VOICE_COUNT(id: u64) -> i64 {
+    mixer_voice_count(id)
 }

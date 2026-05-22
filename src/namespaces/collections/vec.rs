@@ -76,6 +76,13 @@ pub extern "C" fn __RTS_FN_NS_COLLECTIONS_VEC_GET(handle: u64, index: i64) -> i6
     with_vec(handle, 0, |v| v.get(index as usize).copied().unwrap_or(0))
 }
 
+/// Indexing automatico (vec/string/buffer). Stub minimalista: delega pro VEC_GET.
+/// Versao completa fica no JIT; AOT trata so' vec por enquanto.
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_COLLECTIONS_INDEX_GET_AUTO(handle: u64, index: i64) -> i64 {
+    __RTS_FN_NS_COLLECTIONS_VEC_GET(handle, index)
+}
+
 /// Escreve `value` em `index`. No-op fora do range.
 #[unsafe(no_mangle)]
 pub extern "C" fn __RTS_FN_NS_COLLECTIONS_VEC_SET(handle: u64, index: i64, value: i64) {

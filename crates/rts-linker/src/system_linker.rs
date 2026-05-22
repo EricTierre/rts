@@ -535,6 +535,12 @@ fn windows_runtime_default_libs() -> &'static [&'static str] {
         "gdiplus.lib",
         "winspool.lib",
         "synchronization.lib",
+        // Audio (cpal → windows-core/windows-rs)
+        "propsys.lib",
+        "mmdevapi.lib",
+        "avrt.lib",
+        "winmm.lib",
+        "runtimeobject.lib",
         // Rust staticlib on MSVC uses the dynamic CRT by default; keep only
         // the matching dynamic import libraries to avoid duplicate symbols
         // like `__report_gsfailure` that appear in both static and dynamic

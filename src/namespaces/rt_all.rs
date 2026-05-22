@@ -20,6 +20,8 @@ pub mod net;
 pub mod trace;
 #[path = "alloc/rt.rs"]
 pub mod alloc;
+#[path = "audio/rt.rs"]
+pub mod audio;
 #[path = "bigfloat/rt.rs"]
 pub mod bigfloat;
 #[path = "time/rt.rs"]

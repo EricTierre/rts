@@ -64,6 +64,7 @@ fn main() {
     };
     let rts_abi_rlib = must_find("librts_abi-", "abi");
     let fltk_rlib = must_find("libfltk-", "ui");
+    let cpal_rlib = must_find("libcpal-", "audio");
     let regex_rlib = must_find("libregex-", "regex");
     let rayon_rlib = must_find("librayon-", "parallel");
     let rayon_core_rlib = must_find("librayon_core-", "parallel");
@@ -105,6 +106,8 @@ fn main() {
         .arg(format!("rts_abi={}", rts_abi_rlib.display()));
     cmd.arg("--extern")
         .arg(format!("fltk={}", fltk_rlib.display()));
+    cmd.arg("--extern")
+        .arg(format!("cpal={}", cpal_rlib.display()));
     cmd.arg("--extern")
         .arg(format!("regex={}", regex_rlib.display()));
     cmd.arg("--extern")

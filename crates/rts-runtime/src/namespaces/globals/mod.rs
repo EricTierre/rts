@@ -3,6 +3,9 @@
 //! TextEncoder/Decoder, atob/btoa, structuredClone, URL, performance.
 
 pub mod abort;
+pub mod audio_mixer;
+pub mod audio_oscillator;
+pub mod audio_voice;
 pub mod bigint;
 pub mod dom_exception;
 pub mod event_target;
