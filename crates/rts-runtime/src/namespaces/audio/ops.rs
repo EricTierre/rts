@@ -16,9 +16,10 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 
 use super::engine::{
-    create_mixer, engine, mixer_set_field, mixer_stop_all, mixer_voice_count, play_voice,
-    set_master_volume, stop_voice, voice_field_f32, voice_playing, voice_set_field,
+    create_mixer, engine, mixer_set_field, mixer_stop_all, mixer_voice_count, play_sample_voice,
+    play_voice, set_master_volume, stop_voice, voice_field_f32, voice_playing, voice_set_field,
 };
+use super::sample;
 use super::voice::{Envelope, OscType};
 
 fn str_from_abi<'a>(ptr: *const u8, len: i64) -> Option<&'a str> {
@@ -304,4 +305,64 @@ pub extern "C" fn __RTS_FN_NS_AUDIO_MIXER_STOP_ALL(id: u64, fade_ms: i64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn __RTS_FN_NS_AUDIO_MIXER_VOICE_COUNT(id: u64) -> i64 {
     mixer_voice_count(id)
+}
+
+// ===========================================================================
+// SAMPLE / WAV
+// ===========================================================================
+
+/// Carrega WAV do disco. Retorna sample handle (0 em erro).
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_LOAD_WAV(path_ptr: *const u8, path_len: i64) -> u64 {
+    let Some(path) = str_from_abi(path_ptr, path_len) else {
+        return 0;
+    };
+    match sample::load_wav(path) {
+        Ok(s) => sample::alloc(s),
+        Err(e) => {
+            eprintln!("[audio] load_wav('{path}') failed: {e}");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_SAMPLE_FREE(id: u64) {
+    sample::free(id);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_SAMPLE_DURATION_MS(id: u64) -> i64 {
+    sample::get(id).map(|s| s.duration_ms() as i64).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_SAMPLE_SAMPLE_RATE(id: u64) -> i64 {
+    sample::get(id).map(|s| s.sample_rate as i64).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_SAMPLE_CHANNELS(id: u64) -> i64 {
+    sample::get(id).map(|s| s.channels as i64).unwrap_or(0)
+}
+
+/// Toca um sample no mixer. Retorna voice id (0 em erro).
+#[unsafe(no_mangle)]
+pub extern "C" fn __RTS_FN_NS_AUDIO_PLAY_SAMPLE(
+    sample_id: u64,
+    volume: f64,
+    pan: f64,
+    playback_rate: f64,
+    looping: i64,
+    mixer_id: u64,
+) -> u64 {
+    play_sample_voice(
+        sample_id,
+        volume as f32,
+        pan as f32,
+        playback_rate as f32,
+        looping != 0,
+        mixer_id,
+    )
+    .unwrap_or(0)
 }

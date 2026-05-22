@@ -209,6 +209,40 @@ pub fn next_mixer_id() -> u64 {
     MIXER_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+pub fn play_sample_voice(
+    sample_id: u64,
+    volume: f32,
+    pan: f32,
+    playback_rate: f32,
+    looping: bool,
+    mixer_id: u64,
+) -> Option<u64> {
+    let sample = super::sample::get(sample_id)?;
+    let eng = engine()?;
+    let id = next_voice_id();
+    let mut v = super::voice::Voice::new_sample(
+        id,
+        sample.data.clone(),
+        sample.sample_rate,
+        sample.channels,
+        mixer_id,
+    );
+    v.volume = volume;
+    v.pan = pan;
+    v.playback_rate = playback_rate;
+    v.looping = looping;
+    // envelope simples pra evitar click no inicio
+    v.env = Envelope {
+        attack_ms: 2,
+        decay_ms: 0,
+        sustain: 1.0,
+        release_ms: 20,
+    };
+    let mut st = eng.state.lock().ok()?;
+    st.voices.push(v);
+    Some(id)
+}
+
 pub fn play_voice(
     osc: OscType,
     freq: f32,

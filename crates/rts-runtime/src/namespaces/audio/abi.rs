@@ -282,6 +282,79 @@ pub const MEMBERS: &[NamespaceMember] = &[
         intrinsic: None,
         pure: false,
     },
+    NamespaceMember {
+        name: "load_wav",
+        kind: MemberKind::Function,
+        symbol: "__RTS_FN_NS_AUDIO_LOAD_WAV",
+        args: &[AbiType::StrPtr],
+        returns: AbiType::U64,
+        doc: "Carrega WAV de um path. Retorna sample handle (0 em erro).",
+        ts_signature: "load_wav(path: string): number",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "_sample_free",
+        kind: MemberKind::Function,
+        symbol: "__RTS_FN_NS_AUDIO_SAMPLE_FREE",
+        args: &[AbiType::U64],
+        returns: AbiType::Void,
+        doc: "Libera memoria do sample.",
+        ts_signature: "_sample_free(id: number): void",
+        intrinsic: None,
+        pure: false,
+    },
+    NamespaceMember {
+        name: "_sample_duration_ms",
+        kind: MemberKind::Function,
+        symbol: "__RTS_FN_NS_AUDIO_SAMPLE_DURATION_MS",
+        args: &[AbiType::U64],
+        returns: AbiType::I64,
+        doc: "",
+        ts_signature: "_sample_duration_ms(id: number): number",
+        intrinsic: None,
+        pure: true,
+    },
+    NamespaceMember {
+        name: "_sample_sample_rate",
+        kind: MemberKind::Function,
+        symbol: "__RTS_FN_NS_AUDIO_SAMPLE_SAMPLE_RATE",
+        args: &[AbiType::U64],
+        returns: AbiType::I64,
+        doc: "",
+        ts_signature: "_sample_sample_rate(id: number): number",
+        intrinsic: None,
+        pure: true,
+    },
+    NamespaceMember {
+        name: "_sample_channels",
+        kind: MemberKind::Function,
+        symbol: "__RTS_FN_NS_AUDIO_SAMPLE_CHANNELS",
+        args: &[AbiType::U64],
+        returns: AbiType::I64,
+        doc: "",
+        ts_signature: "_sample_channels(id: number): number",
+        intrinsic: None,
+        pure: true,
+    },
+    NamespaceMember {
+        name: "play_sample",
+        kind: MemberKind::Function,
+        symbol: "__RTS_FN_NS_AUDIO_PLAY_SAMPLE",
+        args: &[
+            AbiType::U64, // sample id
+            AbiType::F64, // volume
+            AbiType::F64, // pan
+            AbiType::F64, // playback rate
+            AbiType::I64, // looping (bool as i64)
+            AbiType::U64, // mixer id
+        ],
+        returns: AbiType::U64,
+        doc: "Toca um sample. Retorna voice id (0 em erro).",
+        ts_signature: "play_sample(sampleId: number, volume: number, pan: number, rate: number, loop: number, mixerId: number): number",
+        intrinsic: None,
+        pure: false,
+    },
 ];
 
 pub const SPEC: NamespaceSpec = NamespaceSpec {

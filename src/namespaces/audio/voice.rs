@@ -4,6 +4,7 @@
 //! frequencia, fase acumulada, idade em frames.
 
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OscType {
@@ -49,7 +50,7 @@ impl Default for Envelope {
 }
 
 /// Estado dinamico de uma voz processada pelo mixer.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Voice {
     pub id: u64,
     pub osc: OscType,
@@ -68,6 +69,16 @@ pub struct Voice {
 
     // xorshift state pra noise
     pub rng: u32,
+
+    // Sample playback (None = oscillator only).
+    // `sample_data` interleaved f32 (channels*frames).
+    // `sample_pos` em frames f32 (frac pra pitch shift).
+    pub sample_data: Option<Arc<Vec<f32>>>,
+    pub sample_channels: u16,
+    pub sample_rate_hz: u32,
+    pub sample_pos: f32,
+    pub playback_rate: f32, // 1.0 = pitch original
+    pub looping: bool,
 }
 
 impl Voice {
@@ -86,7 +97,29 @@ impl Voice {
             release_started_frame: None,
             finished: false,
             rng: (id as u32).wrapping_mul(2654435761).wrapping_add(1),
+            sample_data: None,
+            sample_channels: 0,
+            sample_rate_hz: 0,
+            sample_pos: 0.0,
+            playback_rate: 1.0,
+            looping: false,
         }
+    }
+
+    /// Cria uma voz pra tocar um sample PCM (substitui oscilador).
+    pub fn new_sample(
+        id: u64,
+        data: Arc<Vec<f32>>,
+        sample_rate_hz: u32,
+        channels: u16,
+        mixer_id: u64,
+    ) -> Self {
+        let mut v = Self::new(id, OscType::Sine, 0.0, mixer_id);
+        v.sample_data = Some(data);
+        v.sample_rate_hz = sample_rate_hz;
+        v.sample_channels = channels;
+        v.playback_rate = 1.0;
+        v
     }
 
     /// Calcula o gain do envelope no frame atual.
@@ -140,6 +173,48 @@ impl Voice {
             }
         }
 
+        // === Sample playback path ===
+        if let Some(data) = &self.sample_data {
+            let env_gain = self.envelope_gain(sr);
+            let channels = self.sample_channels.max(1) as usize;
+            let total_frames = data.len() / channels;
+            let pos = self.sample_pos as usize;
+            let raw = if pos >= total_frames {
+                if self.looping {
+                    self.sample_pos = 0.0;
+                    let frame_idx = 0 * channels;
+                    let mut sum = 0.0;
+                    for c in 0..channels {
+                        sum += data[frame_idx + c];
+                    }
+                    sum / channels as f32
+                } else {
+                    self.finished = true;
+                    return 0.0;
+                }
+            } else {
+                let frame_idx = pos * channels;
+                let mut sum = 0.0;
+                for c in 0..channels {
+                    sum += data[frame_idx + c];
+                }
+                sum / channels as f32
+            };
+            // avanca pos pelo playback_rate ajustado pela diferenca de sample rate
+            let rate_adj = (self.sample_rate_hz as f32 / sr) * self.playback_rate;
+            self.sample_pos += rate_adj;
+            self.elapsed_frames += 1;
+            // detecta fim release
+            if let Some(start) = self.release_started_frame {
+                let release_frames = self.env.release_ms as u64 * sr as u64 / 1000;
+                if self.elapsed_frames >= start + release_frames {
+                    self.finished = true;
+                }
+            }
+            return raw * env_gain * self.volume;
+        }
+
+        // === Oscillator path ===
         let raw = match self.osc {
             OscType::Sine => self.phase.sin(),
             OscType::Square => {

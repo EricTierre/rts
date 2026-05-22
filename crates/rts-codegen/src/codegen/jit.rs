@@ -1055,6 +1055,27 @@ fn runtime_symbol_table() -> Vec<(&'static str, *const u8)> {
             "__RTS_FN_NS_AUDIO_MIXER_VOICE_COUNT",
             au::__RTS_FN_NS_AUDIO_MIXER_VOICE_COUNT
         );
+        add_fn!("__RTS_FN_NS_AUDIO_LOAD_WAV", au::__RTS_FN_NS_AUDIO_LOAD_WAV);
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_SAMPLE_FREE",
+            au::__RTS_FN_NS_AUDIO_SAMPLE_FREE
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_SAMPLE_DURATION_MS",
+            au::__RTS_FN_NS_AUDIO_SAMPLE_DURATION_MS
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_SAMPLE_SAMPLE_RATE",
+            au::__RTS_FN_NS_AUDIO_SAMPLE_SAMPLE_RATE
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_SAMPLE_CHANNELS",
+            au::__RTS_FN_NS_AUDIO_SAMPLE_CHANNELS
+        );
+        add_fn!(
+            "__RTS_FN_NS_AUDIO_PLAY_SAMPLE",
+            au::__RTS_FN_NS_AUDIO_PLAY_SAMPLE
+        );
     }
 
     // ── namespaces::alloc ─────────────────────────────────────────────
